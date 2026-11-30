@@ -258,20 +258,24 @@ SelfBlog/
 
 ### 直接取用预构建 JAR（无需构建环境）
 
-仓库的 `release/` 目录随源码提交了一次真实构建的 fat JAR，目标机器只需要 JDK 21，
-不需要 Maven、Node 或 npm：
+仓库**不再提交 fat JAR**：单个约 68MB，每次提交都会把二进制复制进 Git 历史（曾让仓库
+体积膨胀上百 MB）。目标机器仍只需要 JDK 21，不需要 Maven、Node 或 npm —— 只要在任意一台
+构建机上打一次包，把 `backend/target/selfblog.jar` 拷过去即可：
 
 ```bash
-# 从仓库取 JAR
-cp release/selfblog-2.0.29.jar /path/to/deployment/
-cd /path/to/deployment
-cp /path/to/repo/backend/.env.example .env   # 然后填写 JWT_SECRET 与 ADMIN_PASSWORD
-java -jar selfblog-2.0.29.jar
+cd backend
+./mvnw clean package -DskipTests          # 自动装 Node → npm ci → npm run build → 打进 jar
+unzip -l target/selfblog.jar | grep static/index.html   # 必须能查到，否则不能部署
 ```
 
-校验与重建方式见 [`release/README.md`](release/README.md)。注意 `release/selfblog-2.0.29.jar`
-构建于 2026-10-23 以来的八个开发批次与 2026-11-21 审计批合入**之前**（源码版本已升 2.0.30），
-发布时应按 `release/README.md` 的命令重新构建；该 JAR 不会随源码变更自动更新。
+```bash
+cd /path/to/deployment
+cp /path/to/repo/backend/.env.example .env   # 填写 JWT_SECRET（≥32 位）与 ADMIN_PASSWORD（≥12 位）
+java -jar selfblog.jar
+```
+
+历史制品（v2.0.30 的 jar，不含本次 UI 重做）仍可从 Git 历史取回，方法与校验见
+[`release/README.md`](release/README.md)。
 
 ### 推荐：构建并运行单 JAR
 
@@ -281,8 +285,13 @@ java -jar selfblog-2.0.29.jar
 cd backend
 cp .env.example .env
 # 编辑 .env，至少填写随机 JWT_SECRET（32 位以上）和 ADMIN_PASSWORD（12 位以上）
-mvn package -DskipTests
+./mvnw clean package -DskipTests
 ```
+
+**页面没有样式 / 后台 503 的唯一原因**是 jar 里没有前端产物 —— 用 IDE 直接 Run、
+或者用 `-Dskip.npm=true` 打包都会这样（`copy-resources` 找不到 `frontend/dist` 就什么都不拷）。
+上面的 `mvnw clean package` 是唯一正确的构建方式；`pom.xml` 在 `prepare-package` 阶段有断言，
+前端产物缺失或 `assets/` 为空时会**直接构建失败**。详细排障见 [`backend/DEPLOY.md`](backend/DEPLOY.md) 第 0 节。
 
 构建产物为 `backend/target/selfblog.jar`。将该 JAR 与已配置的 `.env` 放在同一运行目录后启动：
 

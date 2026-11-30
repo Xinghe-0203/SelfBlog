@@ -53,3 +53,22 @@ node_modules/
 *.db-shm
 backend/gallery-media/
 **/.vercel/
+
+# 前端产物（必须由构建生成，不进版本控制）。注意 backend/pom.xml 会把
+# frontend/dist 拷进 jar；克隆后直接 `mvnw clean package` 即可。
+frontend/dist/
+
+# 本地验证脚本与截图（Playwright 探针、对比度扫描、临时 DB 副本）
+.tmp-gate/
+
+# 仓库根目录的临时审计输出
+.audit/
+
+# backend 运行时生成物（日志、SQLite 库、上传、相框媒体）
+backend/logs/
+backend/uploads/
+
+# release/ 里的 fat JAR 是 68MB 的构建产物，曾经随源码提交（历史体积主要原因）。
+# 现在改为只提交 release/README.md（说明如何自己构建 / 如何校验）：
+#   需要制品时按 README 里的命令重新构建，不要把二进制塞进 Git 历史。
+release/*.jar

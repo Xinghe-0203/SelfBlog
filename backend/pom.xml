@@ -22,6 +22,19 @@
     <!-- 项目配置属性 -->
     <properties>
         <java.version>21</java.version>
+        <!--
+          构建开关（显式声明，而不是依赖插件内部的隐式属性名）：
+          - skip.npm / skip.installnodenpm 由 frontend-maven-plugin 原生识别，
+            这里声明是为了「属性有默认值、可被 -D 覆盖」这件事在 pom 里可见。
+          - skip.frontend 是本仓库自己的强制开关：为 true 时整个前端构建（含打包进 jar 的
+            静态产物）一起跳过。CI 的后端测试、以及「只想编后端」的场景都用它。
+        -->
+        <skip.npm>false</skip.npm>
+        <!-- 只写 -Dskip.npm=true 就够：它同时跳过 Node 安装（下面这行引用它）。 -->
+        <skip.installnodenpm>${skip.npm}</skip.installnodenpm>
+        <skip.frontend>false</skip.frontend>
+        <!-- 显式放行「没有前端产物的 jar」（只编后端/只跑测试时使用，不可部署）。 -->
+        <allow.missing.frontend>false</allow.missing.frontend>
         <mybatis-plus.version>3.5.8</mybatis-plus.version>
         <knife4j.version>4.5.0</knife4j.version>
         <hutool.version>5.8.40</hutool.version>
@@ -221,6 +234,14 @@
             <resource>
                 <directory>src/main/resources</directory>
             </resource>
+            <!--
+              前端产物（frontend/dist）在这里被拷进 jar 的 static/。这正是「网页没有样式、
+              后台打不开」的根因：如果是用 IDE 的 build、或者直接 -Dskip.npm=true 打包，
+              这个目录根本不存在/是旧的，copy-resources 只会**不拷贝**，
+              jar 里就没有 index.html 与 assets —— 启动后 / 与 /admin 是 503 安全错误页，
+              /assets/*.js 是 404（浏览器因此拿不到任何样式）。
+              下面的 missing-frontend-failure 检查会在「不跳前端」的构建里直接失败。
+            -->
             <resource>
                 <directory>${project.basedir}/../frontend/dist</directory>
                 <targetPath>static</targetPath>
@@ -228,6 +249,47 @@
             </resource>
         </resources>
         <plugins>
+            <!--
+              前端产物缺失时**构建就失败**，而不是打出一个「API 正常但页面 503」的 jar。
+              三个条件同时满足才要求：前端构建没有被跳过、不是 test-compile 之类的中途
+              target、且前端自带 package.json（确认这是完整仓库而不是只有后端的子目录）。
+            -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-antrun-plugin</artifactId>
+                <version>3.1.0</version>
+                <executions>
+                    <execution>
+                        <id>missing-frontend-failure</id>
+                        <phase>prepare-package</phase>
+                        <goals>
+                            <goal>run</goal>
+                        </goals>
+                        <configuration>
+                            <!-- 默认一定执行：打 jar 却不含前端产物，是这个项目最常见的部署事故。
+                                 确实需要「只有 API 的 jar」时用 -Dallow.missing.frontend=true 显式放行。 -->
+                            <skip>${allow.missing.frontend}</skip>
+                            <target>
+                                <echo message="检查前端产物是否已构建（frontend/dist/index.html + assets/）..."/>
+                                <available file="${project.basedir}/../frontend/dist/index.html" property="frontend.index.present"/>
+                                <condition property="frontend.assets.empty">
+                                    <not>
+                                        <resourcecount when="greater" count="0">
+                                            <fileset dir="${project.basedir}/../frontend/dist/assets" includes="**/*">
+                                                <type type="file"/>
+                                            </fileset>
+                                        </resourcecount>
+                                    </not>
+                                </condition>
+                                <fail unless="frontend.index.present"
+                                      message="构建中止：frontend/dist/index.html 不存在。含这份产物的 jar 部署后首页与后台会返回 503、/assets/* 全部 404（浏览器因此完全拿不到样式）。正确做法：cd backend 然后 ./mvnw clean package -DskipTests（会自动安装 Node、npm ci、npm run build 并把产物打进 jar）。如果这次只跑测试/只编后端，请加 -Dskip.npm=true -Dskip.installnodenpm=true —— 但那种 jar 不能用于部署。"/>
+                                <fail if="frontend.assets.empty"
+                                      message="构建中止：frontend/dist/assets/ 是空的。前端产物不完整（可能是只跑了 vue-tsc 或构建被中断）。请重新 npm run build（或直接 ./mvnw clean package -DskipTests）。"/>
+                            </target>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
             <!-- Build the Vue site into the same executable JAR as the API. -->
             <plugin>
                 <groupId>com.github.eirslett</groupId>
@@ -246,6 +308,12 @@
                         <goals>
                             <goal>install-node-and-npm</goal>
                         </goals>
+                        <!-- 三种跳过方式：插件原生的 -Dskip.installnodenpm，
+                             仓库统一的 -Dskip.npm（「前端整体不做」），
+                             以及 -Dskip.frontend（同上，语义更直白）。 -->
+                        <configuration>
+                            <skip>${skip.installnodenpm}</skip>
+                        </configuration>
                     </execution>
                     <execution>
                         <id>install-frontend-dependencies</id>
@@ -255,6 +323,7 @@
                         </goals>
                         <configuration>
                             <arguments>ci</arguments>
+                            <skip>${skip.npm}</skip>
                         </configuration>
                     </execution>
                     <execution>
@@ -265,6 +334,7 @@
                         </goals>
                         <configuration>
                             <arguments>run build</arguments>
+                            <skip>${skip.npm}</skip>
                         </configuration>
                     </execution>
                 </executions>

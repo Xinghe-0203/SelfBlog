@@ -1,14 +1,35 @@
 # 发布产物（release）
 
-本目录存放可直接运行的构建产物，与源码一起提交，便于不装 JDK/Maven/Node 的机器直接取用。
+> **2026-11-21 起：fat JAR 不再随源码提交。** 单个 jar 约 68MB，每一次提交都会把它
+> 复制进 Git 历史，仓库体积因此爆炸（一次改动就多出上百 MB 的不可压缩二进制）。
+> 现在 `.gitignore` 忽略 `release/*.jar`，本目录只保留这份说明。
+>
+> **请按下面「构建来源」自己打一次包**（十几分钟，但在任何机器上都能复现），
+> 或者从 CI 的构建产物 / Release 附件下载 —— 下载后务必核对 SHA-256。
 
-| 文件 | 版本 | 大小 | SHA-256 |
-|---|---|---|---|
-| `selfblog-2.0.30.jar` | 2.0.30 | 67,851,640 B | `6C8FF4A78ECA6AB02228830AC1497896DF6140F100B55243466F9D685F88B2C0` |
+## 自己构建（唯一推荐方式）
 
-> **版本提示（2026-11-21）**：本 JAR 对应当前源码版本 **2.0.30**（提交 `4925379`，
-> 含 v2.0.30 全部六个批次：AI 写作助手、深度审计修复、UI 重做与打磨、全文订阅、
-> 语法高亮等），与提交的源码一一对应。
+```bash
+git clone <repo> && cd <repo>/backend
+./mvnw clean package -DskipTests      # 会自动装 Node、npm ci、npm run build，并把前端打进 jar
+# 产物：backend/target/selfblog.jar
+```
+
+打到 jar 里的前端产物必须存在（否则部署后页面 503、没有样式）：
+
+```bash
+unzip -l target/selfblog.jar | grep -E 'static/(index.html|assets/)' | head -3
+```
+
+`pom.xml` 里有构建期断言，不跳前端时产物缺失会**直接构建失败**，不会静默产出坏 jar。
+
+## 需要保留的历史制品（2026-11-21 之前）
+
+v2.0.30 的 jar 曾提交在 `release/selfblog-2.0.30.jar`（67,851,640 B，
+SHA-256 `6C8FF4A78ECA6AB02228830AC1497896DF6140F100B55243466F9D685F88B2C0`，
+对应提交 `4925379`）。它已从当前分支移除但仍在 Git 历史里，可用
+`git show 4925379:release/selfblog-2.0.30.jar > selfblog-2.0.30.jar` 取回；
+需要注意那份制品早于本次 UI 重做，前端已不是最新界面。
 
 ## 这个 JAR 是什么
 

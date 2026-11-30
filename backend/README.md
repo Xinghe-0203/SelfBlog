@@ -164,8 +164,20 @@ The site runs in single-author mode: registration is disabled and password authe
 | `UPLOAD_MAX_REQUEST_SIZE` | `104857600` | No | Max multipart request (bytes, 100 MB) |
 | `SWAGGER_ENABLED` | `false` | No | Toggle API docs. Defaults to **off**; set `true` for local debugging. The `prod` profile additionally pins it off |
 | `MAIL_*` | — | No | SMTP configuration for password reset (`MAIL_SSL_ENABLED` defaults to `true`) |
-| `ENV_VALIDATION_ENABLED` | `true` | No | Startup environment validation |
+| `TRUSTED_PROXY_CIDRS` | `127.0.0.1/32,::1/128` | No | Proxies whose `X-Forwarded-*` headers are honoured. Add your reverse proxy's address, or every visitor appears as `127.0.0.1` |
+| `UPLOAD_MAX_PART_COUNT` | `20` | No | Max multipart parts per request (album batch uploads) |
+| `VISITOR_HASH_SECRET` | falls back to `JWT_SECRET` | No | HMAC key for visitor/IP pseudonymisation |
+| `MAIL_*` / `MAIL_DEV_CONSOLE_CODE` | — | No | SMTP for password reset; `MAIL_DEV_CONSOLE_CODE=true` prints codes to the log — local testing only |
+| `SPRING_PROFILES_ACTIVE` | — | **Recommended: `prod`** | Without it `application-prod.yml` has no effect |
 | `MYBATIS_SQL_LOG` | — | No | Optional SQL logging implementation class |
+
+> `ENV_VALIDATION_ENABLED` was removed: environment validation always runs now
+> (missing `JWT_SECRET` / `ADMIN_PASSWORD` fails startup unconditionally). Setting it has no effect.
+
+> **`.env` beats real environment variables.** `DotenvConfig` copies `.env` values into JVM system
+> properties, which take priority over Docker/Kubernetes-injected env. Never ship both — you will
+> otherwise "change a variable on the platform and see nothing happen".
+
 
 ## Performance
 

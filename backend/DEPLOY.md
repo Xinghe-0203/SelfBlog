@@ -2,7 +2,41 @@
 
 生产环境推荐使用 **一个可执行 JAR + 一个 `.env`**。JAR 已内置 Vue 页面、Spring Boot API 和 SPA 路由回退；默认使用 SQLite 文件数据库和 Caffeine 进程内缓存。无需在运行服务器安装 Node.js、npm、MySQL 或 Redis。
 
-## 1. 构建
+## 0. 先读这一节：部署后「页面没有样式 / 后台 503」只有一个原因
+
+`selfblog.jar` 是**唯一产物**，前端（Vue）必须已经构建并被拷进 jar 的 `BOOT-INF/classes/static/`。
+如果用的是下面任意一种方式产生的 jar，页面一定出问题：
+
+| 错误做法 | 现象 |
+|---|---|
+| IDE 里直接 Run `SelfBlogApplication` | 只加载 `target/classes`，没有 `static/assets` → `/assets/*.js|css` 全 404，`/` 走 SPA 回退但拿不到样式 |
+| `./mvnw package -DskipTests -Dskip.npm=true` 打包后拿去部署 | jar 里没有 `static/index.html` → `/` 与 `/admin` 返回 **503「页面暂时无法显示」**，`/api` 却正常 |
+| 从他人处拿到的 jar 只更新了后端 | 同上 |
+| 把 `frontend/dist` 清掉后打包（`copy-resources` 只增不删） | jar 里是**上一次**的前端产物，看起来正常但改了前端不生效 |
+
+**正确的构建只有一条命令**（在 `backend/` 下，不需要提前 `npm install`）：
+
+```bash
+cd backend
+./mvnw clean package -DskipTests
+```
+
+它依次做：安装锁定版本 Node（`target/frontend/node/`）→ `npm ci` → `npm run build`（产物进
+`frontend/dist`）→ 把 `frontend/dist` 拷进 jar 的 `static/` → 打出 `target/selfblog.jar`。
+`pom.xml` 里有构建期断言：**不跳前端时若 `frontend/dist/index.html` 缺失或 `assets/` 为空，构建直接失败**，
+不会再打出「API 正常但页面 503」的 jar。
+
+`-Dskip.npm=true -Dskip.installnodenpm=true` 只用于「跑测试 / 只想编后端」，用它打出的 jar **不能部署**；
+确实需要这样的 jar 时加 `-Dallow.missing.frontend=true` 显式放行。
+
+验证 jar 里真的有前端（三行都应有输出）：
+
+```bash
+unzip -l target/selfblog.jar | grep -E 'static/(index.html|assets/)' | head -3
+# 期望：BOOT-INF/classes/static/index.html 与若干 BOOT-INF/classes/static/assets/xxx.js
+```
+
+## 1. 构建（构建机要求）
 
 构建机需要 JDK 21、Maven 3.8+ 和网络访问。`frontend-maven-plugin` 会自动安装 Node.js 24/npm、安装前端锁定依赖、构建 Vue 并将静态文件打入 JAR。
 
@@ -11,26 +45,38 @@ cd backend
 cp .env.example .env
 ```
 
-编辑 `.env`，至少设置：
+编辑 `.env`，至少设置（完整键表与说明见 `backend/.env.example` 的注释）：
 
 ```properties
 DB_TYPE=sqlite
-DB_URL_SQLITE=jdbc:sqlite:campus_blog.db
-JWT_SECRET=<至少32位的随机字符串>
+DB_URL_SQLITE=jdbc:sqlite:/opt/selfblog/data/campus_blog.db
+JWT_SECRET=<用 openssl rand -hex 32 生成>
 ADMIN_USERNAME=admin
-ADMIN_PASSWORD=<至少12位的唯一密码>
+ADMIN_PASSWORD=<至少 12 位的唯一密码>
 ADMIN_PATH=admin
+SITE_BASE_URL=https://blog.example.com
+SPRING_PROFILES_ACTIVE=prod
 ```
 
-`DotenvConfig` 使用 Java Properties 读取 `.env`，值不要加引号。不要把含真实密钥的 `.env` 提交到 Git。
+`.env` 的四条格式规矩（每一条都真的踩过）：
 
-构建：
+- **不加引号**：`JWT_SECRET="abc"` 会把引号一起当成密钥的一部分。
+- **不写 `export`**：这不是 shell 脚本，`DotenvConfig` 用 Java Properties 解析。
+- **不写行内注释**：`JWT_SECRET=abc # 我的密钥` 会把 `# 我的密钥` 也算进值里。
+- **`.env` 优先于真实环境变量**：值被读成 JVM 系统属性，优先级高于 Docker/K8s 注入。
+  容器/云平台上部署时**不要同时放 `.env`**，否则平台里改的配置不会生效。
+
+不要把含真实密钥的 `.env` 提交到 Git。
+
+构建（**一条命令**，不要用 IDE 的 Run 或只 `compile`）：
 
 ```bash
-mvn package -DskipTests
+cd backend
+./mvnw clean package -DskipTests
 ```
 
-产物：`target/selfblog.jar`。完整验证可执行 `mvn test`，该命令也会触发前端安装和构建；只跑测试时请加 `-Dskip.npm=true -Dskip.installnodenpm=true`，避免每次重建前端。
+产物：`target/selfblog.jar`（约 68MB，已内嵌前端）。完整验证可执行 `./mvnw test`，该命令也会触发前端安装和构建；
+只跑测试时加 `-Dskip.npm=true -Dskip.installnodenpm=true`，避免每次重建前端。
 
 ## 2. 运行
 
@@ -114,26 +160,40 @@ npm run dev                    # http://localhost:3000
 
 Vite 将 `/api` 代理到 `http://localhost:8825`。可用 `npm run type-check`、`npm run test:run` 和 `npm run build` 验证前端。
 
-## 6. 反向代理（可选）
+## 6. 反向代理（可选但强烈建议）
 
-JAR 自己服务 SPA 和 API。如需 TLS/域名，可让 Nginx 将所有路径反代到同一个 Spring Boot 端口：
+JAR 自己服务 SPA 和 API。如需 TLS/域名，让 Nginx 把所有路径反代到同一个 Spring Boot 端口。
+**不要**分两个 location 把 `/` 指向前端静态目录、`/api` 指向后端 —— 那会重演「页面没有样式」：
 
 ```nginx
 server {
-    listen 443 ssl;
+    listen 443 ssl http2;
     server_name blog.example.com;
+
+    # 上传的图片/背景图可能较大，这里要放开，否则会 413
+    client_max_body_size 50m;
 
     location / {
         proxy_pass http://127.0.0.1:8825;
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_http_version 1.1;
+        proxy_set_header Host              $host;
+        proxy_set_header X-Real-IP         $remote_addr;
+        proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Host  $host;
     }
 }
 ```
 
-设置真实 `CORS_ALLOWED_ORIGINS`；如果站点通过同源反代访问，通常不需要开放额外跨域来源。不要直接将数据库端口暴露到公网。
+配套的三件事（少一件就会出现「能打开但功能怪」）：
+
+1. **`SITE_BASE_URL=https://blog.example.com`** 写进 `.env`（或后台「网站设置 → 网站域名」）。
+   不填时订阅源/sitemap/分享卡片里的链接会带上 `http://127.0.0.1:8825`。
+2. **`TRUSTED_PROXY_CIDRS` 要包含 Nginx 的来源地址**。同机时默认值 `127.0.0.1/32` 就够；
+   Nginx 在另一台机器或容器里时，必须加它的地址（如 `172.17.0.1/32`），
+   否则后台「访客记录」里所有人都是 `127.0.0.1`。
+3. **同源反代不需要改 `CORS_ALLOWED_ORIGINS`**；只有前后端不同源时才需要放开具体域名。
+   不要直接把数据库端口暴露到公网。
 
 ### 可信代理白名单（`TRUSTED_PROXY_CIDRS`）
 
