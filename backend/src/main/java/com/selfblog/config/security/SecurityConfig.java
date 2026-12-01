@@ -22,6 +22,7 @@ import org.springframework.web.cors.CorsConfiguration;
 import org.springframework.web.cors.CorsConfigurationSource;
 import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 
@@ -54,6 +55,21 @@ public class SecurityConfig {
 
     @Value("${app.api-prefix:/api}")
     private String apiPrefix;
+
+    /**
+     * 站点对外地址（`SITE_BASE_URL`）。它会被自动并入 CORS 允许列表：
+     * 部署在反向代理后时，浏览器发来的 {@code Origin} 就是它，而应用内看到的
+     * scheme/host 可能已经被代理改写（见 {@code server.forward-headers-strategy}）。
+     * 只要把「站点自己的 origin」始终视为同源，就不会出现「浏览器登录 403、
+     * curl 登录成功」这种诡异现象。
+     */
+    @Value("${SITE_BASE_URL:}")
+    private String siteBaseUrl;
+
+    /** 后台「网站设置 → 网站域名」里配置的 origin（可能与环境变量不同）。 */
+    @org.springframework.beans.factory.annotation.Autowired
+    @org.springframework.context.annotation.Lazy
+    private com.selfblog.service.site.SiteSettingsService siteSettingsService;
 
     @Bean
     public BCryptPasswordEncoder passwordEncoder() {
@@ -119,12 +135,66 @@ public class SecurityConfig {
         configuration.setAllowCredentials(true);
         configuration.setMaxAge(3600L);
 
+        // 站点自己的对外地址永远视为同源：反向代理后浏览器发来的 Origin 就是它，
+        // 而应用内的 scheme/host 可能已被代理改写。不并入就会「浏览器 403、curl 200」。
+        List<String> sameSiteOrigins = siteOrigins();
+        for (String origin : sameSiteOrigins) {
+            configuration.addAllowedOriginPattern(origin);
+        }
+        if (!sameSiteOrigins.isEmpty()) {
+            log.info("CORS 自动并入站点自身 origin: {}", sameSiteOrigins);
+        }
+
         UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();
         // 只有接口与上传资源走 CORS；页面、SPA 路由、/assets/*、/favicon、订阅源、
         // sitemap、/seo-reading.css 一律不进 CORS 过滤（它们是同源资源）。
         source.registerCorsConfiguration("/api/**", configuration);
         source.registerCorsConfiguration("/uploads/**", configuration);
         return source;
+    }
+
+    /**
+     * 站点自己的对外 origin（环境变量 {@code SITE_BASE_URL} 与后台设置的合并结果）。
+     *
+     * <p>两处来源都可能为空或非法，非法值一律丢弃（它们会被 `SiteOrigin` 判为无效并回落），
+     * 绝不能因为一个脏值把 CORS 白名单写坏。</p>
+     */
+    private List<String> siteOrigins() {
+        List<String> origins = new ArrayList<>();
+        addSiteOrigin(origins, siteBaseUrl);
+        try {
+            String stored = siteSettingsService.getSettings().get("siteBaseUrl");
+            addSiteOrigin(origins, stored);
+        } catch (RuntimeException e) {
+            // 启动早期设置表可能还没准备好：拿不到就算了，环境变量那条仍然有效。
+            log.debug("读取后台 siteBaseUrl 失败（忽略）: {}", e.getClass().getSimpleName());
+        }
+        return origins;
+    }
+
+    /** 只接受 http(s) origin（无 userinfo / path / query / fragment），并去掉结尾斜杠。 */
+    private void addSiteOrigin(List<String> target, String raw) {
+        String value = raw == null ? "" : raw.trim();
+        if (value.isEmpty()) return;
+        // origin 里出现逗号说明被写成了列表（会产生启动失败，这里直接忽略该值）
+        if (value.indexOf(',') >= 0 || value.indexOf('%') >= 0 || value.indexOf('\\') >= 0) return;
+        try {
+            java.net.URI uri = java.net.URI.create(value);
+            String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase();
+            if (!"http".equals(scheme) && !"https".equals(scheme)) return;
+            if (uri.getHost() == null || uri.getUserInfo() != null) return;
+            if (uri.getRawQuery() != null || uri.getRawFragment() != null) return;
+            String path = uri.getRawPath();
+            if (path != null && !path.isEmpty() && !"/".equals(path)) return;
+            int port = uri.getPort();
+            if (port != -1 && (port == 0 || port > 65535)) return;
+            boolean defaultPort = port == -1 || ("http".equals(scheme) && port == 80)
+                    || ("https".equals(scheme) && port == 443);
+            String origin = scheme + "://" + uri.getHost().toLowerCase() + (defaultPort ? "" : ":" + port);
+            if (!target.contains(origin)) target.add(origin);
+        } catch (IllegalArgumentException ignored) {
+            // 非法的 origin 直接丢弃
+        }
     }
 
     @Bean
