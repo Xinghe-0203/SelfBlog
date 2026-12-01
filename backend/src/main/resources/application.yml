@@ -98,6 +98,13 @@ mybatis-plus:
 # ==================== 服务器配置 ====================
 server:
   port: ${SERVER_PORT:8825}  # 应用启动端口号（可通过环境变量配置）
+  # 反向代理后必须识别 X-Forwarded-Proto / X-Forwarded-Host / X-Forwarded-For。
+  # 否则反代场景下浏览器发来的 Origin（https://域名）与容器内看到的 Host
+  # （127.0.0.1:8825）不一致 → 同源请求被 CORS 判成跨域 → /api 返回 403，
+  # 表现为「后台登录失败、页面数据全空」，而 curl 直接测又一切正常。
+  # 默认 framework（Spring 的 ForwardedHeaderFilter）；JAR 直接对公网时可用
+  # 环境变量 FORWARD_HEADERS_STRATEGY=none 关闭。
+  forward-headers-strategy: ${FORWARD_HEADERS_STRATEGY:framework}
   tomcat:
     # 【重要】单次 multipart 请求允许的最大部件（文件）数量，默认 20。
     # 不显式配置时沿用 Tomcat 默认 10；作者批量上传相册极易超过，

@@ -36,6 +36,18 @@ unzip -l target/selfblog.jar | grep -E 'static/(index.html|assets/)' | head -3
 # 期望：BOOT-INF/classes/static/index.html 与若干 BOOT-INF/classes/static/assets/xxx.js
 ```
 
+### 0.0 部署前先确认三件事（顺序照做，能挡住 90% 的「部署后不正常」）
+
+1. **配置文件必须叫 `.env`**（带点号）。名字是 `env` / `env.txt` / `.env.bak` 时程序**完全不读**，
+   等于所有配置都没生效（JWT_SECRET 缺失会直接启动失败；若恰好有其它默认值，就会出现
+   「页面能开但后台登录失败」这种更难查的现象）。
+2. **`SITE_BASE_URL` 只能有一个 origin**。写成 `https://a.com,http://b:8825` 会让
+   `SiteOrigin` 构造时抛 `IllegalArgumentException`，**应用启动即退出**（日志里搜
+   `SITE_BASE_URL must be a valid http(s) origin`）。只填 `https://你的域名`，不带路径与结尾斜杠。
+3. **`SPRING_PROFILES_ACTIVE=prod` 要作为真实环境变量**（systemd `Environment=` / compose
+   `environment:` / 命令行前缀）。写在 `.env` 里**不生效**：Spring 在读取 `.env` 之前就已经
+   选定了 profile。
+
 ### 0.1 如果 jar 里**确实有**前端产物，浏览器还是没有样式
 
 先分清是「构建问题」还是「访问路径问题」。在服务器上直接对着 JAR 端口测（绕过反代）：
