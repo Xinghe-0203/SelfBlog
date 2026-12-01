@@ -36,6 +36,33 @@ unzip -l target/selfblog.jar | grep -E 'static/(index.html|assets/)' | head -3
 # 期望：BOOT-INF/classes/static/index.html 与若干 BOOT-INF/classes/static/assets/xxx.js
 ```
 
+### 0.1 如果 jar 里**确实有**前端产物，浏览器还是没有样式
+
+先分清是「构建问题」还是「访问路径问题」。在服务器上直接对着 JAR 端口测（绕过反代）：
+
+```bash
+curl -s -o /dev/null -w '%{http_code}
+' http://127.0.0.1:8825/assets/<首页引用到的那个>.css
+# 200 → jar 与静态资源映射都正常，问题在反代或 CORS
+# 404 → jar 里确实没有（回去看第 0 节）
+```
+
+**带着 `Origin` 头再测一次**（2026-11-30 线上事故的判定方法）：
+
+```bash
+curl -s -o /dev/null -w '%{http_code}
+' -H 'Origin: https://你的域名' http://127.0.0.1:8825/assets/x.css
+# 200 → 正常
+# 403 → CORS 把静态资源也拦了（下面是根因与修复）
+```
+
+`curl` 不带 `Origin` 返回 200、浏览器却 403 的现象，**意味着 CORS 配置覆盖到了页面与静态资源**。
+浏览器加载同源的 `<script src>` / `<link href>` 也会带 `Origin`，若 `CORS_ALLOWED_ORIGINS`
+只写了开发地址（`http://localhost:3000`），就会 403 —— 表现是「页面完全没有样式 + 控制台
+`Refused to apply style … MIME type ('')`」，非常像「jar 里没有前端」。
+修复见 `SecurityConfig#corsConfigurationSource`：CORS 现在只注册 `/api/**` 与 `/uploads/**`，
+页面、`/assets/*`、favicon、订阅源、sitemap 一律不参与 CORS 过滤。
+
 ## 1. 构建（构建机要求）
 
 构建机需要 JDK 21、Maven 3.8+ 和网络访问。`frontend-maven-plugin` 会自动安装 Node.js 24/npm、安装前端锁定依赖、构建 Vue 并将静态文件打入 JAR。

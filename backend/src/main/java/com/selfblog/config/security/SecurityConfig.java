@@ -22,7 +22,6 @@ import org.springframework.web.cors.CorsConfiguration;
 import org.springframework.web.cors.CorsConfigurationSource;
 import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
 
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 
@@ -69,20 +68,40 @@ public class SecurityConfig {
         return new BCryptPasswordEncoder(bcryptStrength);
     }
 
+    /**
+     * CORS 只作用于**接口与上传资源**，绝不覆盖页面与静态产物。
+     *
+     * <p><b>为什么必须收窄（2026-11-30 线上事故）</b>：此前这里是
+     * {@code registerCorsConfiguration("/**", …)}，于是任何带 {@code Origin} 头的请求
+     * 都要过一遍白名单。浏览器加载 {@code <script src="/assets/index-xxx.js">} 与
+     * {@code <link href="/assets/index-xxx.css">} 时会带上 {@code Origin}（同源请求在
+     * Chromium 上也发），而作者的 {@code CORS_ALLOWED_ORIGINS} 通常只写了开发地址
+     * （{@code http://localhost:3000}）。结果就是：</p>
+     *
+     * <ul>
+     *   <li>{@code curl} 直接取 {@code /assets/*.css} → <b>200</b>（没有 Origin 头）；</li>
+     *   <li>浏览器取同一个文件 → <b>403</b>（带了 Origin，不在白名单）→ 页面完全没有样式，
+     *       控制台报 {@code Refused to apply style … MIME type ('')}。</li>
+     * </ul>
+     *
+     * <p>看起来像「jar 里没有前端产物」，其实是 CORS 拒绝。页面与静态资源是**同源**的，
+     * 本来就不需要任何 CORS 头；只有跨域调用 {@code /api} 或加载 {@code /uploads}
+     * （例如 Vercel 前置代理、独立前端域）才需要。所以这里只注册这两个前缀 ——
+     * {@link UrlBasedCorsConfigurationSource} 对未匹配的路径返回 {@code null}，
+     * {@code CorsFilter} 随即放行，不会再产出 403。</p>
+     */
     @Bean
     public CorsConfigurationSource corsConfigurationSource() {
         CorsConfiguration configuration = new CorsConfiguration();
         List<String> origins = Arrays.asList(allowedOrigins.split(","));
-        List<String> validatedOrigins = new ArrayList<>();
         for (String origin : origins) {
             String trimmed = origin.trim();
-            if (!trimmed.isEmpty()) {
-                if (trimmed.endsWith("*")) {
-                    log.warn("CORS 配置包含通配符，已拒绝: {}", trimmed);
-                    continue;
-                }
-                configuration.addAllowedOriginPattern(trimmed);
+            if (trimmed.isEmpty()) continue;
+            if (trimmed.endsWith("*")) {
+                log.warn("CORS 配置包含通配符，已拒绝: {}", trimmed);
+                continue;
             }
+            configuration.addAllowedOriginPattern(trimmed);
         }
         configuration.addAllowedHeader("Authorization");
         configuration.addAllowedHeader("Content-Type");
@@ -101,7 +120,10 @@ public class SecurityConfig {
         configuration.setMaxAge(3600L);
 
         UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();
-        source.registerCorsConfiguration("/**", configuration);
+        // 只有接口与上传资源走 CORS；页面、SPA 路由、/assets/*、/favicon、订阅源、
+        // sitemap、/seo-reading.css 一律不进 CORS 过滤（它们是同源资源）。
+        source.registerCorsConfiguration("/api/**", configuration);
+        source.registerCorsConfiguration("/uploads/**", configuration);
         return source;
     }
 
