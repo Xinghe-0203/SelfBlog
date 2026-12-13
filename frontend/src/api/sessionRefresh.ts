@@ -25,7 +25,10 @@ async function signOutExpired(store: AuthStore) {
 async function rotate(api: AxiosInstance, store: AuthStore, version: number): Promise<string> {
   const { token, refreshToken } = store
   const current = () =>
-    version === store.sessionVersion && token === store.token && refreshToken === store.refreshToken
+    version === store.sessionVersion &&
+    token === store.token &&
+    refreshToken === store.refreshToken &&
+    store.checkSharedSession()
   if (!refreshToken) {
     await signOutExpired(store)
     throw new Error('No refresh token')

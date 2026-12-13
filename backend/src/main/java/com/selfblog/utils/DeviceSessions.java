@@ -83,8 +83,10 @@ final class DeviceSessions {
     void logout(Long userId, TokenRef access, boolean keepCurrent) {
         devices.compute(userId, (id, previous) -> {
             List<Device> active = activeDevices(previous);
-            if (keepCurrent && access != null && revoked.containsKey(access.key())) {
-                // 此请求在过滤器校验后已被轮换或登出，不能按过时的设备快照清空新会话。
+            // 两种登出都必须在与轮换相同的临界区复核。旧访问令牌已不再对应登记的设备，
+            // 不能把未撤销新令牌对的操作报告为成功，也不能误删其他会话。
+            if (access != null && (access.expiresAt() <= System.currentTimeMillis()
+                    || revoked.containsKey(access.key()))) {
                 throw new BusinessException(401, "当前会话已更新，请重试");
             }
             if (!keepCurrent) {

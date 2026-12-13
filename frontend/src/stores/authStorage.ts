@@ -2,7 +2,8 @@ import { STORAGE_KEY_PREFIX as prefix } from '@/constants'
 import type { User } from '@/types'
 import { decodeData, encodeData, safeGetItem, safeRemoveItem, safeSetItem } from '@/utils/crypto'
 
-const locations = ['localStorage', 'sessionStorage'] as const
+// 同时存在两套登录时，优先使用本页显式选择的临时会话。
+const locations = ['sessionStorage', 'localStorage'] as const
 type Location = (typeof locations)[number]
 
 type Session = {
@@ -25,8 +26,14 @@ function clear(location: Location) {
   }
 }
 
-export function clearSessions() {
-  locations.forEach(clear)
+export function sharedToken() {
+  return safeGetItem(prefix + 'token')
+}
+
+export function clearSessions(expectedToken: string | null) {
+  // sessionStorage 仅属于本页，localStorage 可能已经由另一个标签页更新。
+  clear('sessionStorage')
+  if (expectedToken && sharedToken() === expectedToken) clear('localStorage')
 }
 
 export function getToken(key: string): string | null {
@@ -74,6 +81,10 @@ export function readSession(): Session | null {
       safeRemoveItem(key)
     }
     if (!verifyFingerprint(token, location)) continue
+    // 兼容旧版遗留的残缺记录。共享 token 是最后写入的字段，有 token 却没有用户不是完整登录。
+    if (location === 'sessionStorage' && sharedToken() && !safeGetItem(prefix + 'user')) {
+      clear('localStorage')
+    }
     const refresh = decodeData<unknown>(safeGetItem(prefix + 'refreshToken', location))
     return {
       token,
@@ -87,7 +98,7 @@ export function readSession(): Session | null {
 
 export function writeSession({ token, refreshToken, user, remember }: Session) {
   const location = remember ? 'localStorage' : 'sessionStorage'
-  clear(remember ? 'sessionStorage' : 'localStorage')
+  if (remember) clear('sessionStorage')
   // 先移除旧 token，最后写入新 token；中途配额不足时不恢复半套新旧数据。
   for (const key of ['token', 'user', 'refreshToken', 'token_fingerprint', 'remember']) {
     safeRemoveItem(prefix + key, location)
@@ -95,7 +106,7 @@ export function writeSession({ token, refreshToken, user, remember }: Session) {
   const encodedToken = encodeData(token)
   const encodedUser = encodeData(user)
   const encodedRefresh = encodeData(refreshToken)
-  if (!encodedToken || !encodedUser || (refreshToken && !encodedRefresh)) return
+  if (!encodedToken || !encodedUser || (refreshToken && !encodedRefresh)) return null
   if (remember) safeSetItem(prefix + 'remember', 'true', location)
   safeSetItem(prefix + 'user', encodedUser, location)
   if (encodedRefresh) safeSetItem(prefix + 'refreshToken', encodedRefresh, location)
@@ -107,6 +118,9 @@ export function writeSession({ token, refreshToken, user, remember }: Session) {
     safeGetItem(prefix + 'user', location) !== encodedUser ||
     safeGetItem(prefix + 'refreshToken', location) !== encodedRefresh
   ) {
-    clear(location)
+    // 校验期间另一页可能刚写入新会话，不能把它当作本次写入失败的残留。
+    if (!remember || !sharedToken() || sharedToken() === encodedToken) clear(location)
+    return null
   }
+  return remember ? encodedToken : null
 }

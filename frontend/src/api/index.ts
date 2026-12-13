@@ -2,7 +2,7 @@
 import axios, { type AxiosError, type AxiosInstance, type InternalAxiosRequestConfig } from 'axios'
 import { getActivePinia } from 'pinia'
 import { useUserStore } from '@/stores/user'
-import { clearSessions, getToken, verifyFingerprint } from '@/stores/authStorage'
+import { getToken, readSession, verifyFingerprint } from '@/stores/authStorage'
 import { useLogger } from '@/utils/logger'
 import { safeGetItem, safeSetItem } from '@/utils/crypto'
 import { STORAGE_KEY_PREFIX, MAX_RETRIES, RETRY_DELAY, RETRYABLE_CODES } from '@/constants'
@@ -42,17 +42,18 @@ function authStore() {
 
 api.interceptors.request.use((config: InternalAxiosRequestConfig) => {
   const store = authStore()
-  if (config._authSession !== undefined && store?.sessionVersion !== config._authSession) {
+  if (
+    (config._authSession !== undefined && store?.sessionVersion !== config._authSession) ||
+    (store && !store.checkSharedSession())
+  ) {
     throw new axios.CanceledError('Session changed')
   }
 
-  const key = STORAGE_KEY_PREFIX + 'token'
-  const token = store ? store.token : getToken(key)
-  const persistent = store ? store.remember : Boolean(safeGetItem(key))
-  const location = persistent ? 'localStorage' : 'sessionStorage'
-  if (token && !verifyFingerprint(token, location)) {
-    if (store) store.resetState()
-    else clearSessions()
+  const session = store ?? readSession()
+  const token = session?.token
+  const location = session?.remember ? 'localStorage' : 'sessionStorage'
+  if (store && token && !verifyFingerprint(token, location)) {
+    store.resetState()
     throw new Error('Token security violation')
   }
 

@@ -6,7 +6,7 @@ import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
 import { userApi } from '@/api/user'
 import { useLogger } from '@/utils/logger'
-import { clearSessions, readSession, writeSession } from './authStorage'
+import { clearSessions, readSession, sharedToken, writeSession } from './authStorage'
 import { safeGetItem } from '@/utils/crypto'
 import { STORAGE_KEY_PREFIX } from '@/constants'
 import type { User, LoginRequest, ChangePasswordRequest } from '@/types'
@@ -27,6 +27,8 @@ export const useAuthStore = defineStore('auth', () => {
   // 新登录/登出开启新的会话代次；同一会话轮换令牌不改变代次。
   const sessionVersion = ref(0)
   let loginAttempt = 0
+  // 记录本页实际恢复/写入的共享凭据，不根据其他标签的新值切换当前请求身份。
+  let sharedSnapshot: string | null = null
 
   // 计算属性
   const isLoggedIn = computed(() => !!token.value && !!user.value)
@@ -36,9 +38,15 @@ export const useAuthStore = defineStore('auth', () => {
   const avatar = computed(() => user.value?.avatar)
   const nickname = computed(() => user.value?.nickname || user.value?.username)
 
-  function saveToStorage(): void {
-    if (!token.value || !user.value) return
-    writeSession({
+  function checkSharedSession(): boolean {
+    if (!remember.value || !token.value || sharedToken() === sharedSnapshot) return true
+    resetState()
+    return false
+  }
+
+  function saveToStorage(newLogin = false): void {
+    if (!token.value || !user.value || (!newLogin && !checkSharedSession())) return
+    sharedSnapshot = writeSession({
       token: token.value,
       refreshToken: refreshToken.value,
       user: user.value,
@@ -47,7 +55,9 @@ export const useAuthStore = defineStore('auth', () => {
   }
 
   function restoreFromStorage(): void {
+    const snapshot = sharedToken()
     const session = readSession()
+    sharedSnapshot = session?.remember ? snapshot : null
     if (!session) {
       resetState()
       return
@@ -59,6 +69,11 @@ export const useAuthStore = defineStore('auth', () => {
     remember.value = session.remember
   }
 
+  function clearStorage(): void {
+    clearSessions(sharedSnapshot)
+    sharedSnapshot = null
+  }
+
   function resetState(): void {
     loginAttempt++
     loading.value = false
@@ -67,7 +82,7 @@ export const useAuthStore = defineStore('auth', () => {
     token.value = null
     refreshToken.value = null
     remember.value = false
-    clearSessions()
+    clearStorage()
   }
 
   // 验证Token是否有效
@@ -135,7 +150,7 @@ export const useAuthStore = defineStore('auth', () => {
       }
 
       remember.value = Boolean(credentials.remember)
-      saveToStorage()
+      saveToStorage(true)
       logger.info('Login successful', { userId: id, username: user.value.username })
 
       return { success: true }
@@ -213,7 +228,8 @@ export const useAuthStore = defineStore('auth', () => {
     nickname,
 
     saveToStorage,
-    clearStorage: clearSessions,
+    clearStorage,
+    checkSharedSession,
     restoreFromStorage,
     resetState,
     validateToken,

@@ -169,6 +169,35 @@ class JwtCredentialVersionTest {
     }
 
     @Test
+    void logoutValidatedBeforeRotationCannotReportSuccessForAStaleDevice() {
+        var controller = new SysUserController(mock(SysUserService.class), jwt);
+        String access = jwt.generateToken(1L, "author", "admin");
+        String refresh = jwt.generateRefreshToken(1L, "author", "admin");
+        jwt.registerDeviceToken(1L, access, refresh);
+        String other = jwt.generateToken(1L, "author", "admin");
+        jwt.registerDeviceToken(1L, other);
+
+        // 固定交错顺序：登出已通过过滤器，刷新先完成登记，然后登出才进入设备临界区。
+        assertFalse(jwt.isTokenRevoked(access));
+        var rotated = jwt.refreshSession(refresh);
+        assertEquals(401, assertThrows(BusinessException.class,
+                () -> controller.logout("Bearer " + access)).getCode());
+        assertEquals(401, assertThrows(BusinessException.class,
+                () -> controller.logoutOtherDevices("Bearer " + access)).getCode());
+        assertFalse(jwt.isTokenRevoked(rotated.getToken()));
+        assertFalse(jwt.isTokenRevoked(rotated.getRefreshToken()));
+        assertFalse(jwt.isTokenRevoked(other));
+        assertEquals(2, jwt.getUserDeviceCount(1L));
+
+        // 同一会话带新凭据重试才可报告成功，且不能影响另一台设备。
+        controller.logout("Bearer " + rotated.getToken());
+        assertTrue(jwt.isTokenRevoked(rotated.getToken()));
+        assertTrue(jwt.isTokenRevoked(rotated.getRefreshToken()));
+        assertFalse(jwt.isTokenRevoked(other));
+        assertEquals(1, jwt.getUserDeviceCount(1L));
+    }
+
+    @Test
     void overlappingRefreshCallsConsumeOneSessionExactlyOnce() throws Exception {
         String old = jwt.generateRefreshToken(1L, "author", "admin");
         CyclicBarrier snapshots = new CyclicBarrier(2);

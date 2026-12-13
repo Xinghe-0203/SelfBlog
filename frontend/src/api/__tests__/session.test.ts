@@ -161,6 +161,116 @@ describe('request session lifecycle', () => {
     }
   )
 
+  function rememberedTabs() {
+    const first = useUserStore(createPinia())
+    first.remember = true
+    first.user = author
+    first.updateTokens('initial', 'initial-refresh')
+    const tab = createPinia()
+    const second = useUserStore(tab)
+    second.restoreFromStorage()
+    expect(second.token).toBe('initial')
+    return { first, second, tab }
+  }
+
+  it('cancels a stale tab write without clearing the other tab or borrowing its credentials', async () => {
+    const { first, second, tab } = rememberedTabs()
+    first.updateTokens(pair.token, pair.refreshToken)
+    setActivePinia(tab)
+    const send = vi.fn(async (config: InternalAxiosRequestConfig) => response(config, null))
+    api.defaults.adapter = send
+    await expect(api.put('/post/1', {})).rejects.toMatchObject({ code: 'ERR_CANCELED' })
+    expect(send).not.toHaveBeenCalled()
+    expect(second.isLoggedIn).toBe(false)
+    second.restoreFromStorage()
+    expect(second.token).toBe(pair.token)
+    expect(second.refreshToken).toBe(pair.refreshToken)
+  })
+
+  it.each([200, 401])(
+    'ignores a late refresh after another tab rotated (HTTP %i)',
+    async (status) => {
+      const { first, second, tab } = rememberedTabs()
+      const started = deferred()
+      const finish = deferred()
+      api.defaults.adapter = async (config) => {
+        if (config.url !== '/user/refresh') throw failure(config)
+        started.release()
+        await finish.wait
+        if (status === 401) throw failure(config)
+        return response(config, { token: 'stale-token', refreshToken: 'stale-refresh' })
+      }
+      const pending = api.get('/stale').catch((error: unknown) => error)
+      await started.wait
+      first.updateTokens(pair.token, pair.refreshToken)
+      setActivePinia(tab)
+      finish.release()
+      await pending
+      expect(second.isLoggedIn).toBe(false)
+      expect(router.push).not.toHaveBeenCalled()
+      expect(decodeData(localStorage.getItem('edu_token'))).toBe(pair.token)
+      expect(decodeData(localStorage.getItem('edu_refreshToken'))).toBe(pair.refreshToken)
+    }
+  )
+
+  it('does not restore a remembered login after another tab signed out', async () => {
+    const { first, second, tab } = rememberedTabs()
+    first.resetState()
+    setActivePinia(tab)
+    const send = vi.fn(async (config: InternalAxiosRequestConfig) => response(config, null))
+    api.defaults.adapter = send
+    await expect(api.get('/admin/posts')).rejects.toMatchObject({ code: 'ERR_CANCELED' })
+    expect(send).not.toHaveBeenCalled()
+    expect(second.isLoggedIn).toBe(false)
+    expect(localStorage.length).toBe(0)
+  })
+
+  it('keeps a separate remembered login when a session-only tab rotates and resets', () => {
+    const temporary = signedIn()
+    // 只共享 localStorage；另一个标签页的 sessionStorage 不参与本页的重置。
+    localStorage.setItem('edu_token', encodeData('remembered')!)
+    localStorage.setItem('edu_refreshToken', encodeData('remembered-refresh')!)
+    temporary.updateTokens(pair.token, pair.refreshToken)
+    expect(decodeData(sessionStorage.getItem('edu_token'))).toBe(pair.token)
+    temporary.resetState()
+    expect(decodeData(localStorage.getItem('edu_token'))).toBe('remembered')
+    expect(decodeData(localStorage.getItem('edu_refreshToken'))).toBe('remembered-refresh')
+  })
+
+  it('prefers the tab login on reload without clearing a remembered login on sign-out', async () => {
+    const { second, tab } = rememberedTabs()
+    setActivePinia(tab)
+    api.defaults.adapter = async (config) => {
+      if (config.url === '/user/login') return response(config, { ...author, ...pair })
+      return response(config, null)
+    }
+    expect(
+      (await second.login({ username: 'author', password: 'sample', remember: false })).success
+    ).toBe(true)
+    expect(decodeData(localStorage.getItem('edu_token'))).toBe('initial')
+    const reloaded = useUserStore(createPinia())
+    reloaded.restoreFromStorage()
+    expect(reloaded.remember).toBe(false)
+    expect(reloaded.token).toBe(pair.token)
+    expect(reloaded.refreshToken).toBe(pair.refreshToken)
+    await reloaded.logout()
+    expect(sessionStorage.length).toBe(0)
+    expect(decodeData(localStorage.getItem('edu_token'))).toBe('initial')
+    expect(decodeData(localStorage.getItem('edu_refreshToken'))).toBe('initial-refresh')
+  })
+
+  it('does not adopt the shared credentials if a temporary tab was open first', () => {
+    signedIn()
+    localStorage.setItem('edu_token', encodeData('separate')!)
+    localStorage.setItem('edu_user', encodeData(author)!)
+    const reloaded = useUserStore(createPinia())
+    reloaded.restoreFromStorage()
+    expect(reloaded.token).toBe('initial')
+    expect(reloaded.remember).toBe(false)
+    reloaded.resetState()
+    expect(decodeData(localStorage.getItem('edu_token'))).toBe('separate')
+  })
+
   it('does not automatically resubmit a write after a timeout', async () => {
     let requests = 0
     api.defaults.adapter = async (config) => {

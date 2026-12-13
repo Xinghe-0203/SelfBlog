@@ -31,6 +31,7 @@ import org.springframework.cache.annotation.Cacheable;
 import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.time.LocalDateTime;
 import java.util.*;
@@ -173,7 +174,11 @@ public class PostQueryServiceImpl extends ServiceImpl<BlogPostMapper, BlogPost> 
             response.setAvatar(user.getAvatar());
         }
 
-        response.setTags(self.getTagsByPostId(post.getId()));
+        // A revision restore assembles its response before the write commits and evicts
+        // shared caches. Read the just-written tags directly, without publishing them early.
+        boolean inWriteTransaction = TransactionSynchronizationManager.isActualTransactionActive()
+                && !TransactionSynchronizationManager.isCurrentTransactionReadOnly();
+        response.setTags(inWriteTransaction ? getTagsByPostId(post.getId()) : self.getTagsByPostId(post.getId()));
 
         // 话题是可选元数据。不要调用缺失时抛 404 的话题详情服务：内层事务
         // 会把整个文章读取标为 rollback-only，即使在这里捕获也无法正常提交。

@@ -1,6 +1,7 @@
 package com.selfblog.service.post.impl;
 
 import com.selfblog.common.exception.BusinessException;
+import com.selfblog.config.cache.CaffeineCacheConfig;
 import com.selfblog.dto.post.PostCreateRequest;
 import com.selfblog.service.post.BlogPostService;
 import com.selfblog.service.post.PostRevisionService;
@@ -10,6 +11,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.cache.CacheManager;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.transaction.annotation.Transactional;
@@ -43,6 +45,8 @@ class PostRevisionServiceTest {
     private BlogPostService blogPostService;
     @Autowired
     private JdbcTemplate jdbc;
+    @Autowired
+    private CacheManager caches;
 
     @Test
     @DisplayName("修改正文：存下修改前的内容；连续修改各自成一条，新的在前")
@@ -166,7 +170,11 @@ class PostRevisionServiceTest {
         List<PostRevisionVO> history = postRevisionService.listRevisions(id);
         assertEquals(1, history.size());
         assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM blog_post_tag WHERE post_id = ? AND is_deleted = 0", Integer.class, id));
-        blogPostService.restoreRevision(id, history.get(0).getId(), AUTHOR, true);
+        var tags = caches.getCache(CaffeineCacheConfig.CATEGORY_CACHE);
+        assertNotNull(tags);
+        tags.put("tagsByPost:" + id, List.of()); // A reader has cached the current tag-less version.
+        PostDetailResponse restored = blogPostService.restoreRevision(id, history.get(0).getId(), AUTHOR, true);
+        assertEquals(List.of("修订标签"), restored.getTags().stream().map(PostDetailResponse.TagVO::getName).toList());
         assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM blog_post_tag WHERE post_id = ? AND is_deleted = 0", Integer.class, id));
     }
 
