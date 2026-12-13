@@ -81,7 +81,7 @@ docker exec selfblog-app cat /app/data/.selfblog/setup-code.txt
 
 - **准备上线**：单 JAR 用 `java -jar selfblog.jar --spring.profiles.active=prod` 启动。Compose 已启用生产配置。配置站点域名，检查订阅源的绝对链接。
 - **备份或迁移**：默认 SQLite 安装停服后，一起备份 `campus_blog.db`、`data/.selfblog/`、`uploads/` 和 `gallery-media/`。如果自定义了数据库路径或密钥，按实际配置备份，妥善保管凭据。
-- **切换 MySQL、升级旧站或修改端口**：先读[部署指南](backend/DEPLOY.md)和[配置示例](backend/.env.example)。不要对已有数据库执行全新安装脚本。
+- **修改端口、数据库或 SMTP**：把[配置模板](backend/.env.example)复制为启动目录下的 `.env`，只启用需要的配置，再重启。不创建该文件仍可按默认值运行。换 MySQL 或升级旧站前先查[部署指南](backend/DEPLOY.md)。
 
 ## 开发与文档
 

@@ -58,7 +58,7 @@ curl -s -o /dev/null -w '%{http_code}\n' -H 'Origin: https://blog.example.com' h
 
 老站升级时请保留原来的 `JWT_SECRET`。换用新密钥会使旧令牌失效，也会改变默认访客标识。移动安装时请从原来的工作目录启动，或同时复制数据库和密钥。密钥文件损坏时先从备份恢复。
 
-如需指定密钥或预设初始密码，可参考 [`.env.example`](.env.example) 创建 `.env`。`JWT_SECRET` 至少 32 个随机字符。`ADMIN_PASSWORD` 为 12 至 50 个字符，设置后可跳过首次引导。
+要修改端口、数据库、SMTP 或部署域名，可将 [`.env.example`](.env.example) 复制为启动目录下的 `.env`，只取消所需配置的注释，重启后生效。默认启动不需要这个文件。`JWT_SECRET` 至少 32 个随机字符。`ADMIN_PASSWORD` 为 12 至 50 个字符，设置后可跳过首次引导。
 
 文件按 UTF-8 的 Java Properties 语法读取，每行一项 `KEY=VALUE`，不加引号、`export` 或行内注释。先查当前工作目录，再查用户主目录。已有 JVM 属性优先，随后是文件，再是系统环境变量。容器或云平台通过环境变量注入时，不要在容器内额外放置 `.env`。不要提交真实密钥。
 
