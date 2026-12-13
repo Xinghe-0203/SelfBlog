@@ -1,0 +1,138 @@
+/* 前台玻璃质感。无显式设置时没有选择器命中；不改变 DOM、字号、边距或作者图片。 */
+@media screen {
+  /* 自定义像素值独立于玻璃开关；普通圆角档仍控制按钮、输入框、缩略图等小控件。
+     未指定像素值时，液态模式只放大默认档，保留作者选定的锐利/无圆角等档位。 */
+  #selfblog:is(
+      [data-ap-corner='custom'],
+      [data-ap-glass='liquid'][data-surface-translucent]:not([data-ap-radius])
+    )
+    .app-main:not(.app-main--admin)
+    :is(
+      .page-frame:not([data-page-background='inherit']),
+      .intro-shell,
+      .article-list,
+      .archive-list,
+      .sidebar-block,
+      .archive-callout,
+      .author-profile,
+      .about-site,
+      .state-panel,
+      .gallery-state,
+      .album-card,
+      .comment-form
+    ),
+  #selfblog:is([data-ap-corner='custom'], [data-ap-glass='liquid'][data-surface-translucent])
+    .site-nav-wrap
+    :is(.nav-panel, .music-panel) {
+    border-radius: var(--ap-corner-radius, var(--radius-3xl));
+  }
+
+  /* 顶栏保留原胶囊；仅显式输入像素值时才改。 */
+  #selfblog[data-ap-corner='custom'] .site-nav {
+    border-radius: var(--ap-corner-radius);
+  }
+}
+
+@media screen and (not (prefers-reduced-transparency: reduce)) and (not (prefers-contrast: more)) and (not (forced-colors: active)) {
+  #selfblog[data-ap-glass='liquid'][data-surface-translucent] {
+    --liquid-shine: var(--ap-glass-highlight, 38%);
+    --liquid-edge: rgb(255 255 255 / var(--liquid-shine));
+    --liquid-bevel:
+      inset 1px 1px 0 var(--liquid-edge),
+      inset -1px -1px 0
+        color-mix(in srgb, var(--accent) calc(var(--liquid-shine) * 0.12), transparent);
+    --liquid-wash: linear-gradient(
+      126deg,
+      var(--liquid-edge),
+      transparent 47%,
+      color-mix(in srgb, var(--accent) calc(var(--liquid-shine) * 0.12), transparent)
+    );
+    --liquid-filter: blur(var(--ap-surface-blur, 12px)) saturate(var(--ap-glass-saturation, 135%));
+  }
+
+  /* 深色与自带深色的皮肤使用更薄的亮边，不在浅色字后面叠厚白雾。 */
+  #selfblog[data-ap-glass='liquid'][data-surface-translucent]:is(
+      .dark-mode,
+      [data-skin='midnight'],
+      [data-skin='dusk']
+    ) {
+    --liquid-shine: calc(var(--ap-glass-highlight, 38%) * 0.18);
+  }
+
+  /* 模糊只在整张纸和顶栏各合成一次。卡片继续用原来的三级不透明度；
+     关闭模糊后也撤去 functional-glass 自带的 16px 兜底。 */
+  #selfblog[data-ap-glass='liquid'][data-surface-translucent] .app-main:not(.app-main--admin) {
+    --ap-surface-filter: none;
+    --liquid-card-shadow: var(--liquid-bevel), var(--shadow-sm);
+  }
+
+  #selfblog[data-ap-glass='liquid'][data-surface-translucent][data-ap-shadow='flat']
+    .app-main:not(.app-main--admin) {
+    --liquid-card-shadow: none;
+  }
+  #selfblog[data-ap-glass='liquid'][data-surface-translucent] .site-nav-wrap .functional-glass {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+    background-color: var(--surface-primary);
+    background-image: var(--liquid-wash);
+    box-shadow: var(--liquid-bevel), var(--shadow-md);
+  }
+
+  @supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
+    #selfblog[data-ap-glass='liquid'][data-surface-translucent][data-surface-blur]
+      .app-main:not(.app-main--admin)
+      .page-frame:not([data-page-background='inherit']),
+    #selfblog[data-ap-glass='liquid'][data-surface-translucent][data-surface-blur]
+      .site-nav-wrap
+      .site-nav {
+      -webkit-backdrop-filter: var(--liquid-filter);
+      backdrop-filter: var(--liquid-filter);
+    }
+    #selfblog[data-ap-glass='liquid'][data-surface-translucent][data-surface-blur] .site-nav {
+      background-color: color-mix(in srgb, var(--surface-primary) 90%, transparent);
+    }
+  }
+
+  #selfblog[data-ap-glass='liquid'][data-surface-translucent] .is-scrolled .site-nav {
+    box-shadow: var(--liquid-bevel), var(--shadow-lg);
+  }
+  #selfblog[data-ap-glass='liquid'][data-surface-translucent] .nav-links a.active::before {
+    background: var(--accent-light);
+    box-shadow: var(--liquid-bevel);
+  }
+  #selfblog[data-ap-glass='liquid'][data-surface-translucent] .nav-search:not(:focus-within) {
+    background-color: color-mix(in srgb, var(--bg-secondary) 72%, transparent);
+    box-shadow:
+      inset 0 1px 3px rgb(0 0 0 / 5%),
+      0 1px 0 var(--liquid-edge);
+  }
+
+  /* 不改 background 简写，保留纸面底色、作者横幅与封面的蒙版。避免为每张卡片
+     额外生成伪元素、遮挡点击或在滚动时动画重绘。 */
+  #selfblog[data-ap-glass='liquid'][data-surface-translucent]
+    .app-main:not(.app-main--admin)
+    :is(
+      .page-frame:not([data-page-background='inherit']),
+      .article-list,
+      .archive-list,
+      .sidebar-block,
+      .author-profile,
+      .about-site,
+      .state-panel,
+      .gallery-state,
+      .album-card,
+      .comment-form
+    ),
+  #selfblog[data-ap-glass='liquid'][data-surface-translucent]:not([data-ap-hero='off'])
+    .app-main:not(.app-main--admin)
+    .intro-shell {
+    background-image: var(--liquid-wash);
+    box-shadow: var(--liquid-card-shadow);
+  }
+
+  #selfblog[data-ap-glass='liquid'][data-surface-translucent]:not([data-ap-shadow='flat'])
+    .app-main:not(.app-main--admin)
+    .album-card:hover {
+    box-shadow: var(--liquid-bevel), var(--shadow-md);
+  }
+}

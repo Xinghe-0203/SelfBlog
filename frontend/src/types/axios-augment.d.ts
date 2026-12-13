@@ -13,6 +13,8 @@ import 'axios'
 
 declare module 'axios' {
   export interface AxiosRequestConfig {
+    /** 发起请求的登录代次，防止异步重试跨越登出或重新登录 */
+    _authSession?: number
     /** 401 刷新令牌流程的「已重放过一次」标记，防止无限重放 */
     _retry?: boolean
     /** 网络/超时重试的已尝试次数 */

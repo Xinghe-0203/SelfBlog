@@ -31,6 +31,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
 
@@ -163,7 +164,7 @@ public class PostTrashServiceImpl implements PostTrashService {
 
         // 删除时只有「已发布」的文章才减过话题计数，所以恢复时也只有已发布的才加回来
         if (status == PostStatus.PUBLISHED.getValue()) {
-            for (Long topicId : BlogPost.parseTopicIds(post.getTopicIds())) {
+            for (Long topicId : new LinkedHashSet<>(BlogPost.parseTopicIds(post.getTopicIds()))) {
                 topicMapper.incrementPostCount(topicId);
             }
             trendingService.updatePostTrending(postId);
@@ -191,7 +192,7 @@ public class PostTrashServiceImpl implements PostTrashService {
     // ------------------------------------------------------------------
 
     private BlogPost requireTrashed(Long postId) {
-        BlogPost post = postId == null ? null : blogPostMapper.selectIncludingDeleted(postId);
+        BlogPost post = postId == null ? null : blogPostMapper.selectForMutation(postId, IsDeleted.DELETED.getValue());
         if (post == null || !Objects.equals(post.getIsDeleted(), IsDeleted.DELETED.getValue())) {
             throw new BusinessException(404, "回收站中没有这篇文章");
         }

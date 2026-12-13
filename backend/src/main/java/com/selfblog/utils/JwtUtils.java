@@ -3,6 +3,8 @@ package com.selfblog.utils;
 import com.selfblog.common.exception.BusinessException;
 import com.selfblog.entity.SysUser;
 import com.selfblog.mapper.SysUserMapper;
+import com.selfblog.utils.DeviceSessions.TokenRef;
+import com.selfblog.vo.user.UserLoginResponse;
 import io.jsonwebtoken.Claims;
 import io.jsonwebtoken.Jwts;
 import io.jsonwebtoken.security.Keys;
@@ -11,6 +13,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 
@@ -22,10 +25,7 @@ import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
 import java.util.Base64;
 import java.util.Date;
-import java.util.HashMap;
-import java.util.Map;
-import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.UUID;
 
 /**
  * JWT 工具类
@@ -77,32 +77,7 @@ public class JwtUtils {
         return version;
     }
 
-    /**
-     * Token黑名单：存储已撤销的Token
-     * 生产环境应使用 Redis 实现分布式 Token 黑名单
-     * 使用 ConcurrentHashMap 存储，带有过期时间，用于自动清理
-     */
-    private final Map<String, Long> tokenBlacklist = new ConcurrentHashMap<>();
-
-    /**
-     * 用户设备会话映射: userId -> deviceTokens。
-     * 用于支持选择性登出特定设备。
-     *
-     * <p>值为<b>插入有序</b>的线程安全 Set（{@code synchronizedSet(LinkedHashSet)}）：
-     * 旧实现用无序的 ConcurrentHashMap.newKeySet()，「驱逐最旧设备」实际是随机驱逐。
-     * LinkedHashSet 的迭代顺序 = 注册顺序，第 11 台设备登录时被驱逐的才是真正最早的令牌。
-     * 所有单次操作经 Collections.synchronizedSet 自带锁；**复合操作（迭代 + 增删）**
-     * 必须在调用方用 {@code synchronized (devices)} 包住（见各方法），这是
-     * synchronizedSet 的标准契约。</p>
-     */
-    private final Map<Long, Set<String>> userDeviceTokens = new ConcurrentHashMap<>();
-
-    /**
-     * 黑名单最大容量，防止内存无限增长
-     */
-    private static final int BLACKLIST_MAX_SIZE = 100_000;
-
-    private static final int MAX_DEVICES_PER_USER = 10;
+    private final DeviceSessions sessions = new DeviceSessions();
 
     @PostConstruct
     public void validateSecret() {
@@ -119,12 +94,7 @@ public class JwtUtils {
     }
 
     public String generateToken(Long userId, String username, String role, String credentialVersion) {
-        Map<String, Object> claims = new HashMap<>();
-        claims.put("userId", userId);
-        claims.put("username", username);
-        claims.put("role", role);
-        claims.put(CREDENTIAL_VERSION, credentialVersion);
-        return createToken(claims, username, expiration);
+        return createToken(userId, username, role, credentialVersion, false);
     }
 
     /**
@@ -135,114 +105,70 @@ public class JwtUtils {
     }
 
     public String generateRefreshToken(Long userId, String username, String role, String credentialVersion) {
-        Map<String, Object> claims = new HashMap<>();
-        claims.put("userId", userId);
-        claims.put("username", username);
-        claims.put("role", role);
-        claims.put(CREDENTIAL_VERSION, credentialVersion);
-        claims.put("type", "refresh");
-        claims.put("jti", java.util.UUID.randomUUID().toString());
-        return createToken(claims, username, refreshExpiration);
+        return createToken(userId, username, role, credentialVersion, true);
     }
 
-    /**
-     * 注册用户设备令牌（用于多设备管理和选择性登出）
-     * @param userId 用户ID
-     * @param token 访问令牌
-     */
+    private String createToken(Long userId, String username, String role, String version, boolean refresh) {
+        SecretKey key = Keys.hmacShaKeyFor(secret.getBytes(StandardCharsets.UTF_8));
+        long now = System.currentTimeMillis();
+        var builder = Jwts.builder()
+                // JWT 时间精度为秒；同账号同秒签发的不同设备令牌仍需独立登出。
+                .id(UUID.randomUUID().toString())
+                .claim("userId", userId)
+                .claim("username", username)
+                .claim("role", role)
+                .claim(CREDENTIAL_VERSION, version)
+                .subject(username)
+                .issuedAt(new Date(now))
+                .expiration(new Date(now + (refresh ? refreshExpiration : expiration)));
+        if (refresh) {
+            builder.claim("type", "refresh");
+        }
+        return builder.signWith(key).compact();
+    }
+
     public void registerDeviceToken(Long userId, String token) {
-        if (userId == null || token == null) {
-            return;
-        }
-        Set<String> devices = userDeviceTokens.computeIfAbsent(userId, k -> newDeviceTokenSet());
-        synchronized (devices) {
-            devices.add(token);
-            while (devices.size() > MAX_DEVICES_PER_USER) {
-                // LinkedHashSet 迭代顺序 = 注册顺序：iterator().next() 是真正最早注册的令牌
-                String oldestToken = devices.iterator().next();
-                devices.remove(oldestToken);
-                // 旧设备Token加入黑名单（记录过期时间用于自动清理）
-                tokenBlacklist.put(oldestToken, getExpirationFromToken(oldestToken));
-            }
+        registerDeviceToken(userId, token, null);
+    }
+
+    public void registerDeviceToken(Long userId, String token, String refreshToken) {
+        if (userId != null && token != null) {
+            sessions.register(userId, tokenRef(token), tokenRef(refreshToken), null);
         }
     }
 
-    /** 插入有序 + 线程安全的设备令牌集合（迭代需调用方对返回值加 synchronized）。 */
-    private static Set<String> newDeviceTokenSet() {
-        return java.util.Collections.synchronizedSet(new java.util.LinkedHashSet<>());
-    }
-
-    /**
-     * 获取Token的过期时间戳（毫秒）
-     *
-     * <p>解析失败（签名不对、格式损坏、已过期到无法读取等）时<b>不能</b>返回
-     * {@code Long.MAX_VALUE}：黑名单清理按「过期时间早于当前时间」剔除条目，
-     * {@code Long.MAX_VALUE} 会让无法解析的令牌在黑名单里永久免疫（既永不清理，
-     * 又实际等于永久撤销期）。夹紧到「当前时间 + 刷新令牌有效期」——与最长会话边界
-     * 对齐的有限撤销期，之后黑名单条目自然过期清理。</p>
-     */
-    private Long getExpirationFromToken(String token) {
+    private TokenRef tokenRef(String token) {
+        if (token == null) {
+            return null;
+        }
         try {
-            Claims claims = parseToken(token);
-            return claims.getExpiration().getTime();
-        } catch (Exception e) {
-            return System.currentTimeMillis() + refreshExpiration;
+            Date expiresAt = parseToken(token).getExpiration();
+            return TokenRef.of(token, expiresAt == null
+                    ? System.currentTimeMillis() + refreshExpiration : expiresAt.getTime());
+        } catch (io.jsonwebtoken.ExpiredJwtException e) {
+            return TokenRef.of(token, e.getClaims().getExpiration().getTime());
+        } catch (io.jsonwebtoken.JwtException | IllegalArgumentException e) {
+            // 无法解析时撤销保留一个刷新周期，不留下永久条目。
+            return TokenRef.of(token, System.currentTimeMillis() + refreshExpiration);
         }
     }
 
-    /**
-     * 登出指定设备
-     * @param userId 用户ID
-     * @param token 要登出的设备令牌
-     */
     public void logoutDevice(Long userId, String token) {
-        if (userId == null || token == null) {
-            return;
+        if (userId != null && token != null) {
+            sessions.logout(userId, tokenRef(token), false);
+            log.info("设备登出: userId={}", userId);
         }
-        Set<String> devices = userDeviceTokens.get(userId);
-        if (devices != null) {
-            devices.remove(token);
-        }
-        // 加入黑名单并记录过期时间
-        tokenBlacklist.put(token, getExpirationFromToken(token));
-        log.info("设备登出: userId={}", userId);
     }
 
-    /**
-     * 登出除指定令牌外的所有设备
-     * @param userId 用户ID
-     * @param excludeToken 保留的令牌（当前设备）
-     */
     public void logoutOtherDevices(Long userId, String excludeToken) {
-        if (userId == null) {
-            return;
+        if (userId != null) {
+            sessions.logout(userId, tokenRef(excludeToken), true);
+            log.info("其他设备已登出: userId={}", userId);
         }
-        Set<String> devices = userDeviceTokens.get(userId);
-        if (devices != null) {
-            // 迭代 + clear + add 是复合操作：必须对集合本身加锁（synchronizedSet 契约）
-            synchronized (devices) {
-                for (String deviceToken : devices) {
-                    if (!deviceToken.equals(excludeToken)) {
-                        tokenBlacklist.put(deviceToken, getExpirationFromToken(deviceToken));
-                    }
-                }
-                devices.clear();
-                if (excludeToken != null) {
-                    devices.add(excludeToken);
-                }
-            }
-        }
-        log.info("其他设备已登出: userId={}", userId);
     }
 
-    /**
-     * 获取用户设备数量
-     * @param userId 用户ID
-     * @return 设备数量
-     */
     public int getUserDeviceCount(Long userId) {
-        Set<String> devices = userDeviceTokens.get(userId);
-        return devices != null ? devices.size() : 0;
+        return userId == null ? 0 : sessions.count(userId);
     }
 
     /**
@@ -257,80 +183,58 @@ public class JwtUtils {
         }
     }
 
-    private String createToken(Map<String, Object> claims, String subject, Long expirationMs) {
-        SecretKey key = Keys.hmacShaKeyFor(secret.getBytes(StandardCharsets.UTF_8));
-        return Jwts.builder()
-                .claims(claims)
-                .subject(subject)
-                .issuedAt(new Date())
-                .expiration(new Date(System.currentTimeMillis() + expirationMs))
-                .signWith(key)
-                .compact();
-    }
-
-    /**
-     * 将Token加入黑名单（撤销Token）
-     */
+    /** 将Token加入黑名单（撤销Token）。 */
     public void revokeToken(String token) {
         if (token == null) {
             return;
         }
         try {
-            parseToken(token);
-            if (isTokenExpired(token)) {
-                return;
+            Date expiresAt = parseToken(token).getExpiration();
+            if (expiresAt != null) {
+                sessions.revoke(TokenRef.of(token, expiresAt.getTime()));
             }
-            // 容量检查和清理
-            if (tokenBlacklist.size() >= BLACKLIST_MAX_SIZE) {
-                cleanExpiredTokens();
-            }
-            // 使用 put 而非 add，支持过期时间记录
-            tokenBlacklist.put(token, getExpirationFromToken(token));
-        } catch (Exception e) {
-            log.warn("撤销token失败: {}", e.getMessage());
+        } catch (io.jsonwebtoken.JwtException | IllegalArgumentException e) {
+            log.debug("无需撤销无效或已过期的令牌");
         }
     }
 
-    /**
-     * 检查Token是否已被撤销
-     */
     public boolean isTokenRevoked(String token) {
-        Long blacklistedUntil = token == null ? null : tokenBlacklist.get(token);
-        if (blacklistedUntil != null) {
-            if (blacklistedUntil <= 0 || blacklistedUntil >= System.currentTimeMillis()) {
-                return true;
-            }
-            tokenBlacklist.remove(token, blacklistedUntil);
-        }
         try {
-            Claims claims = parseToken(token);
-            String version = claims.get(CREDENTIAL_VERSION, String.class);
-            Long userId = claims.get("userId", Long.class);
-            // 无版本的升级前令牌必须重新登录，不能自动赋予当前密码版本。
-            if (!StringUtils.hasText(version) || userId == null) {
-                return true;
-            }
-            // 不缓存：撤销以数据库密码提交为界，进程重启/另一实例也能识别旧令牌。
-            SysUser user = sysUserMapper.selectById(userId);
-            if (user == null || !StringUtils.hasText(user.getPassword())
-                    || Integer.valueOf(1).equals(user.getIsDeleted())
-                    || Integer.valueOf(0).equals(user.getStatus())) {
-                return true;
-            }
-            String currentVersion = credentialVersionFor(user);
-            return !MessageDigest.isEqual(version.getBytes(StandardCharsets.UTF_8),
-                    currentVersion.getBytes(StandardCharsets.UTF_8));
+            return token == null || sessions.isRevoked(token) || currentUser(parseToken(token)) == null;
         } catch (io.jsonwebtoken.JwtException | IllegalArgumentException e) {
             return true;
         }
     }
 
-    /**
-     * Refresh Token轮换：使用旧refresh token获取新的refresh token
-     * 旧refresh token会被标记为已使用，防止重放攻击
-     */
+    /** 每次从数据库校验当前角色和密码版本，不缓存用户快照。 */
+    private SysUser currentUser(Claims claims) {
+        String version = claims.get(CREDENTIAL_VERSION, String.class);
+        Long userId = claims.get("userId", Long.class);
+        String role = claims.get("role", String.class);
+        if (!StringUtils.hasText(version) || !StringUtils.hasText(role) || userId == null
+                || claims.getExpiration() == null || !claims.getExpiration().after(new Date())) {
+            return null;
+        }
+        SysUser user = sysUserMapper.selectById(userId);
+        if (user == null || !StringUtils.hasText(user.getPassword()) || !role.equals(user.getRole())
+                || Integer.valueOf(1).equals(user.getIsDeleted()) || !Integer.valueOf(1).equals(user.getStatus())) {
+            return null;
+        }
+        return MessageDigest.isEqual(version.getBytes(StandardCharsets.UTF_8),
+                credentialVersionFor(user).getBytes(StandardCharsets.UTF_8)) ? user : null;
+    }
+
+    /** 两个轮换入口共用校验、单次消费和签发逻辑；只继承旧凭据版本，不升级并发改密前的会话。 */
     public String rotateRefreshToken(String oldRefreshToken) {
-        if (oldRefreshToken == null) {
+        return rotate(oldRefreshToken, false).getRefreshToken();
+    }
+
+    public UserLoginResponse refreshSession(String oldRefreshToken) {
+        return rotate(oldRefreshToken, true);
+    }
+
+    private UserLoginResponse rotate(String oldRefreshToken, boolean issueAccessToken) {
+        if (!StringUtils.hasText(oldRefreshToken)) {
             throw new BusinessException(401, "Refresh token不能为空");
         }
         try {
@@ -338,20 +242,28 @@ public class JwtUtils {
             if (!"refresh".equals(claims.get("type", String.class))) {
                 throw new BusinessException(401, "无效的refresh token类型");
             }
-            if (isTokenRevoked(oldRefreshToken)) {
+            SysUser user = sessions.isRevoked(oldRefreshToken) ? null : currentUser(claims);
+            if (user == null) {
                 throw new BusinessException(401, "刷新Token已过期或已撤销");
             }
-            String version = getCredentialVersionFromToken(oldRefreshToken);
-            revokeToken(oldRefreshToken);
+            if (user.getLockUntil() != null && user.getLockUntil().isAfter(java.time.LocalDateTime.now())) {
+                throw new BusinessException(403, "账号已被锁定");
+            }
             Long userId = claims.get("userId", Long.class);
             String username = claims.getSubject();
             String role = claims.get("role", String.class);
-            // 保留旧凭据版本；并发改密不能把旧刷新令牌升级成新会话。
-            return generateRefreshToken(userId, username, role, version);
-        } catch (BusinessException e) {
-            throw e;
-        } catch (Exception e) {
-            log.warn("Refresh token轮换失败: {}", e.getMessage());
+            String version = claims.get(CREDENTIAL_VERSION, String.class);
+            UserLoginResponse response = new UserLoginResponse();
+            response.setRefreshToken(generateRefreshToken(userId, username, role, version));
+            if (issueAccessToken) {
+                response.setToken(generateToken(userId, username, role, version));
+            }
+            sessions.register(userId, tokenRef(response.getToken()), tokenRef(response.getRefreshToken()),
+                    TokenRef.of(oldRefreshToken, claims.getExpiration().getTime()));
+            return response;
+        } catch (DataAccessException e) {
+            throw new BusinessException(503, "暂时无法校验用户，请稍后重试");
+        } catch (io.jsonwebtoken.JwtException | IllegalArgumentException e) {
             throw new BusinessException(401, "Refresh token无效或已过期");
         }
     }
@@ -366,16 +278,7 @@ public class JwtUtils {
         if (userId == null) {
             return;
         }
-        Set<String> devices = userDeviceTokens.get(userId);
-        if (devices != null) {
-            // 迭代 + clear 是复合操作：必须对集合本身加锁（synchronizedSet 契约）
-            synchronized (devices) {
-                for (String deviceToken : devices) {
-                    tokenBlacklist.put(deviceToken, getExpirationFromToken(deviceToken));
-                }
-                devices.clear();
-            }
-        }
+        sessions.logout(userId, null, true);
         log.info("已撤销用户所有Token: userId={}", userId);
     }
 
@@ -384,11 +287,7 @@ public class JwtUtils {
      * 注意：生产环境应使用Redis并设置TTL自动过期
      */
     public void cleanExpiredTokens() {
-        long now = System.currentTimeMillis();
-        tokenBlacklist.entrySet().removeIf(entry -> {
-            Long expiration = entry.getValue();
-            return expiration == null || expiration <= 0 || expiration < now;
-        });
+        sessions.cleanExpired();
     }
 
     /**

@@ -2,6 +2,7 @@ package com.selfblog.mapper;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.selfblog.entity.BlogTag;
+import com.selfblog.vo.content.HotTagVO;
 import com.selfblog.vo.post.TagWithCountVO;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
@@ -48,4 +49,17 @@ public interface BlogTagMapper extends BaseMapper<BlogTag> {
             + "GROUP BY t.id, t.name "
             + "ORDER BY postCount DESC, t.name ASC")
     List<TagWithCountVO> selectTagsWithPostCounts();
+
+    /** 排行只包含有公开文章的标签；先统计全站，再截取榜单，而不是先截断标签 ID。 */
+    @Select("""
+            SELECT t.id, t.name, COUNT(*) AS postCount
+            FROM blog_tag t
+            JOIN blog_post_tag pt ON pt.tag_id = t.id AND pt.is_deleted = 0
+            JOIN blog_post p ON p.id = pt.post_id AND p.is_deleted = 0 AND p.status = 1
+            WHERE t.is_deleted = 0
+            GROUP BY t.id, t.name
+            ORDER BY COUNT(*) DESC, t.id DESC
+            LIMIT #{limit}
+            """)
+    List<HotTagVO> selectHotTags(@Param("limit") int limit);
 }

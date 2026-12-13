@@ -3,117 +3,88 @@
 [![CI](https://github.com/Xinghe-0203/SelfBlog/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Xinghe-0203/SelfBlog/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-**一个人写作，一个 JAR 部署。** SelfBlog 是一款可以自己托管的个人博客。你可以用 Markdown 写文章、整理相册、回复留言。读者无需注册，打开网页就能阅读，也可以用订阅器追更。
+**自己托管的单作者博客。** 用 Markdown 写文章，给旅途建相册，审核和回复读者留言。读者不用注册，可以直接阅读、搜索，或通过 RSS 订阅。
 
-Spring Boot 3 将 Vue 3 前端和后端 API 打包在一起。默认使用 SQLite，运行机器只需 Java 21，**无需创建 `.env` 文件**。
+Vue 3 页面和 Spring Boot API 打进同一个 JAR。默认使用 SQLite，运行只需 Java 21，不必先装数据库、配置模型服务或创建 `.env`。
 
-[快速开始](#快速开始) · [手机深色模式](docs/images/mobile-dark.png) · [写作与阅读](#写作与阅读) · [部署指南](backend/DEPLOY.md) · [更新日志](CHANGELOG.md)
-
-![SelfBlog 首页，展示作者横幅、置顶文章、排序与标签导航](docs/images/home.png)
+[快速开始](#快速开始) · [文档导航](docs/README.md) · [外观与首页](docs/appearance.md) · [部署与备份](backend/DEPLOY.md) · [参与开发](CONTRIBUTING.md) · [更新日志](CHANGELOG.md)
 
 ## 快速开始
 
-### 运行博客
+**已有 `selfblog.jar`？** 把它放进一个固定、可写的目录，运行 `java -jar selfblog.jar`，然后直接[设置管理员密码](#首次登录)。换目录启动可能会创建另一套空数据库。
 
-已有 `selfblog.jar` 时，把它放进一个有写入权限的目录，在该目录运行以下命令。
-
-```sh
-java -jar selfblog.jar
-```
-
-<details>
-<summary>从源码构建 JAR</summary>
-
-准备 Git 和 JDK 21。首次构建需要联网，仓库中的 Maven Wrapper 会下载构建工具，安装前端依赖，并把编译好的页面打进 JAR。
+**从源码运行？** 先用 Git 获取仓库，再从下面三种方式中选一种。首次构建需要联网。
 
 ```sh
 git clone https://github.com/Xinghe-0203/SelfBlog.git
-cd SelfBlog/backend
+cd SelfBlog
+```
+
+### Linux / macOS
+
+准备 JDK 21。仓库自带 Maven Wrapper，构建时会自动下载 Node.js、安装前端依赖并打包页面。
+
+```sh
+cd backend
 ./mvnw clean package -DskipTests
 java -jar target/selfblog.jar
 ```
 
-Windows PowerShell 用户将 `./mvnw` 换成 `.\mvnw.cmd`。构建产物是 `backend/target/selfblog.jar`。将它复制到服务器即可运行。
+### Windows PowerShell
 
-</details>
+准备 JDK 21，在 PowerShell 中运行：
 
-<details>
-<summary>用 Docker Compose 启动</summary>
+```powershell
+cd backend
+.\mvnw.cmd clean package -DskipTests
+java -jar .\target\selfblog.jar
+```
 
-在仓库根目录执行以下命令。SQLite 方案使用命名卷保存数据库、密钥和媒体文件。
+上面两种方式的产物都是 `backend/target/selfblog.jar`。运行数据保存在启动目录（示例为 `backend/`），不在 `target/` 中。
+
+### Docker Compose
+
+使用支持可选 `env_file` 的 Docker Compose v2。在仓库根目录执行，宿主机不需要安装 Java 或 Node.js：
 
 ```sh
 docker compose -f backend/docker-compose.sqlite.yml up -d --build
+docker compose -f backend/docker-compose.sqlite.yml ps
+```
+
+等应用健康后，读取首次设置码：
+
+```sh
 docker exec selfblog-app cat /app/data/.selfblog/setup-code.txt
 ```
 
-第二条命令在应用首次启动完成后执行，用来读取一次性设置码。容器默认只将端口发布到宿主机的 `127.0.0.1:8825`。
+此方案只在宿主机 `127.0.0.1:8825` 提供访问。数据库和媒体存放在命名卷中，升级时不要使用 `down -v` 删除数据卷。
 
-</details>
+## 首次登录
 
-### 设置管理员密码
+1. 打开 [作者后台](http://localhost:8825/admin)，默认用户名是 `admin`。如果页面还打不开，先看[健康检查](http://localhost:8825/actuator/health)。
+2. 从启动目录下的 `data/.selfblog/setup-code.txt` 读取一次性设置码。容器用户使用上面的 `docker exec` 命令。不要把设置码发给别人。
+3. 输入设置码，设置并确认新密码，点「设置密码并登录」。设置码随即失效。若启动时已指定 `ADMIN_PASSWORD`，直接使用该密码登录。
+4. 在「文章管理」点「写文章」，发布后回到[博客首页](http://localhost:8825/)查看。
 
-1. 打开 [作者后台](http://localhost:8825/admin)，默认用户名为 `admin`。
-2. 从**启动目录**下的 `data/.selfblog/setup-code.txt` 复制一次性设置码。使用 Docker 时，按上面的命令读取。
-3. 输入并确认新密码，点击「设置密码并登录」。设置码随即失效，之后直接用密码登录。
-4. 在「文章管理」中点击「写文章」，发布后打开 [博客首页](http://localhost:8825/) 查看。
+以上地址指向运行博客的电脑。部署在远程服务器时，请先按[部署指南](backend/DEPLOY.md)配置生产环境和 HTTPS 反向代理。
 
-[查看首次设置页面](docs/images/first-login.png) · [检查服务状态](http://localhost:8825/actuator/health)
+## 把博客改成自己的
 
-## 写作与阅读
-
-| 场景 | 可以做什么 |
+| 想做什么 | 从哪里开始 |
 | --- | --- |
-| 写作 | 用 Markdown 写草稿、预览排版、设置封面和标签，立即发布或预约发布时间 |
-| 管理文章 | 置顶文章、查看修订历史、恢复旧版本，从回收站找回误删的文章 |
-| 阅读 | 按标签、时间或关键词找文章，使用目录跳转、复制代码，再次打开时继续上次的阅读进度 |
-| 互动与相册 | 读者可匿名点赞、留言，作者可审核和回复。相册可以公开，也可以设置访问密码 |
-| 定制站点 | 调整主题和首页横幅，编辑关于页、自建内容页与导航，查看访问量和来源网站 |
-| 订阅与搜索 | 服务端直接输出可读正文，提供 RSS、Atom、JSON Feed 和站点地图 |
+| 先写一篇，再决定何时公开 | 在[编辑器](docs/images/editor.png)保存草稿、设置封面和标签，选择立即或定时发布。可在[文章管理](docs/images/posts.png)置顶、查看历史版本或恢复误删文章。 |
+| 改首页和关于页 | 在[页面管理](docs/page-management.md)编辑介绍、侧栏文字和横幅，预览后再发布。也可以新建项目页、友链页。 |
+| 换个视觉风格 | 默认保留经典玻璃。到[网站设置 → 外观](docs/appearance.md)试用 Apple 风格预设，预览手机和桌面效果，保存后生效。 |
+| 让读者追更 | 把站点域名加上 `/feed.xml`、`/atom.xml` 或 `/feed.json` 发给读者。站点地图在 `/sitemap.xml`。 |
 
-[文章编辑器](docs/images/editor.png) · [文章管理](docs/images/posts.png) · [页面定制指南](docs/page-management.md)
+## 部署与维护
 
-可选的 AI 写作工具支持润色、续写、精简和翻译。需要时在后台「SEO 管理」中连接兼容 OpenAI 接口的模型服务，写作和发布本身无需模型密钥。
+- **准备上线**：单 JAR 用 `java -jar selfblog.jar --spring.profiles.active=prod` 启动。Compose 已启用生产配置。配置站点域名，检查订阅源的绝对链接。
+- **备份或迁移**：默认 SQLite 安装停服后，一起备份 `campus_blog.db`、`data/.selfblog/`、`uploads/` 和 `gallery-media/`。如果自定义了数据库路径或密钥，按实际配置备份，妥善保管凭据。
+- **修改端口、数据库或 SMTP**：把[配置模板](backend/.env.example)复制为启动目录下的 `.env`，只启用需要的配置，再重启。不创建该文件仍可按默认值运行。换 MySQL 或升级旧站前先查[部署指南](backend/DEPLOY.md)。
 
-想在阅读器中订阅，可以把站点域名加上 `/feed.xml`、`/atom.xml` 或 `/feed.json`。站点地图位于 `/sitemap.xml`。
+## 开发与文档
 
-## 部署与备份
+[文档导航](docs/README.md) · [贡献与验证流程](CONTRIBUTING.md) · [前端开发](frontend/README.md) · [后端开发](backend/README.md) · [全栈教程](docs/tutorial/README.md)
 
-公网部署时，使用 `java -jar selfblog.jar --spring.profiles.active=prod` 启动，通过 HTTPS 反向代理访问。在后台「网站设置」中填写站点域名，订阅源和站点地图就能生成正确的绝对链接。
-
-默认数据路径都相对于**启动进程时的工作目录**。建议在固定目录运行，停服后一起备份以下文件。
-
-| 路径 | 内容 |
-| --- | --- |
-| `campus_blog.db` | SQLite 数据库，保存文章、账号和站点配置 |
-| `data/.selfblog/jwt.key` | 首次启动生成的签名密钥，重启时复用。请随数据库妥善保管 |
-| `uploads/`、`gallery-media/` | 文章图片、站点素材和相册原图 |
-
-需要使用 MySQL 8、更换端口或配置反向代理时，请查看[部署指南](backend/DEPLOY.md)和[可选配置](backend/.env.example)。
-
-## 本地开发
-
-`backend/` 使用 Java 21、Spring Boot 3 和 MyBatis-Plus。`frontend/` 使用 Vue 3、TypeScript、Pinia 和 Vite。开发时可在两个终端分别启动，以下命令均从仓库根目录开始。
-
-**终端一 · 后端**
-
-```sh
-cd backend
-./mvnw spring-boot:run "-Dskip.npm=true" "-Dskip.installnodenpm=true"
-```
-
-**终端二 · 前端**（推荐 Node.js 24.15.0）
-
-```sh
-cd frontend
-npm ci
-npm run dev
-```
-
-打开 [localhost:3000](http://localhost:3000/)。开发服务器会把 `/api` 和 `/uploads` 转发到后端的 `8825` 端口。
-
-[后端开发](backend/README.md) · [前端开发](frontend/README.md) · [全栈教程](docs/tutorial/README.md) · [测试记录](docs/reviews/)
-
----
-
-[刘畅](https://github.com/Xinghe-0203) · [作者博客](https://blog.starsx.top/) · [MIT License](LICENSE)
+[Xinghe-0203](https://github.com/Xinghe-0203) · [MIT License](LICENSE)

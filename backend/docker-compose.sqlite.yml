@@ -27,8 +27,7 @@ services:
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
       JWT_EXPIRATION: ${JWT_EXPIRATION:-86400000}
       JWT_REFRESH_EXPIRATION: ${JWT_REFRESH_EXPIRATION:-604800000}
-      # 【契约】监听端口必须与 Dockerfile HEALTHCHECK / ports 映射一致；
-      # 健康检查用 $${SERVER_PORT:-8825} 读取同一个值，改这里不用改探针。
+      # 修改容器监听端口时同步修改 ports 右侧；镜像探针自动跟随。
       SERVER_PORT: 8825
       # 站点对外地址（RSS/Atom/sitemap/canonical 的绝对链接）。
       # 放在 HTTPS 反向代理后请显式设置，例如：
@@ -44,14 +43,7 @@ services:
       - sqlite_data:/app/data
       - app_uploads:/app/uploads
       - app_gallery_media:/app/gallery-media
-    healthcheck:
-      # curl 已由运行镜像安装，健康检查与镜像内容一致。
-      # $$ 转义为容器内 shell 的变量展开：探针端口跟随 SERVER_PORT，不再硬编码。
-      test: ["CMD-SHELL", "curl -f http://localhost:$${SERVER_PORT:-8825}/actuator/health || exit 1"]
-      interval: 10s
-      timeout: 5s
-      retries: 3
-      start_period: 60s
+    # 沿用镜像 HEALTHCHECK，探针和默认超时只维护一份。
     logging:
       driver: json-file
       options:

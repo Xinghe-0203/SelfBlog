@@ -1,13 +1,14 @@
 package com.selfblog.service.post;
 
 import com.selfblog.config.cache.CaffeineCacheConfig;
-import com.selfblog.service.post.BlogTagService;
+import com.selfblog.dto.post.PostQueryRequest;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.cache.CacheManager;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -33,6 +34,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class BlogTagLifecycleTest {
     @Autowired BlogTagService tags;
     @Autowired CacheManager caches;
+    @Autowired JdbcTemplate jdbc;
+    @Autowired PostQueryService queries;
 
     @BeforeEach void asAdmin() {
         // 管理员判定基于 UserContext.role，而不是 Long principal。
@@ -52,6 +55,36 @@ class BlogTagLifecycleTest {
         // listAllTags 现在走 hotTagsCache；测试事务回滚而缓存不回滚，一并清理。
         var hotTags = caches.getCache(CaffeineCacheConfig.HOT_TAGS_CACHE);
         if (hotTags != null) hotTags.clear();
+        var cards = caches.getCache(CaffeineCacheConfig.TRENDING_CACHE);
+        if (cards != null) cards.clear();
+    }
+
+    @Test
+    void renameDeleteAndRestoreRefreshBothFilteredAndUnfilteredCards() {
+        var tag = tags.createTag("标签改名前");
+        jdbc.update("""
+                INSERT INTO blog_post(id,user_id,title,summary,content,status,is_deleted)
+                VALUES (887721,42,'标签缓存测试','','正文',1,0)
+                """);
+        jdbc.update("INSERT INTO blog_post_tag(post_id,tag_id,is_deleted) VALUES (887721,?,0)", tag.getId());
+        var all = new PostQueryRequest();
+        all.setKeyword("标签缓存测试");
+        var filtered = new PostQueryRequest();
+        filtered.setTagId(tag.getId());
+        assertEquals("标签改名前", queries.getPostList(all).getRecords().getFirst().getTags().getFirst().getName());
+        assertEquals(1, queries.getPostList(filtered).getTotal());
+
+        tag.setName("标签改名后");
+        assertTrue(tags.updateById(tag));
+        assertEquals("标签改名后", queries.getPostList(all).getRecords().getFirst().getTags().getFirst().getName());
+        assertEquals("标签改名后", queries.getPostList(filtered).getRecords().getFirst().getTags().getFirst().getName());
+
+        tags.deleteTag(tag.getId());
+        assertTrue(queries.getPostList(all).getRecords().getFirst().getTags().isEmpty());
+        assertEquals(0, queries.getPostList(filtered).getTotal());
+        assertEquals(tag.getId(), tags.createTag("标签改名后").getId());
+        assertEquals(1, queries.getPostList(filtered).getTotal());
+        assertEquals("标签改名后", queries.getPostList(all).getRecords().getFirst().getTags().getFirst().getName());
     }
 
     @Test

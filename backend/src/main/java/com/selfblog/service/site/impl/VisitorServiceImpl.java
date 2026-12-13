@@ -7,7 +7,6 @@ import com.selfblog.common.exception.BusinessException;
 import com.selfblog.config.cache.CaffeineCacheConfig;
 import com.selfblog.dto.site.TrackVisitorRequest;
 import com.selfblog.dto.site.VisitorDailyStat;
-import com.selfblog.dto.site.VisitorPathCount;
 import com.selfblog.entity.VisitorEvent;
 import com.selfblog.mapper.BlogPostMapper;
 import com.selfblog.mapper.VisitorEventMapper;
@@ -92,21 +91,19 @@ public class VisitorServiceImpl implements VisitorService {
     @Transactional(readOnly = true)
     public VisitorSummaryVO getSummary() {
         LocalDate today = LocalDate.now();
-        LocalDateTime todayStart = today.atStartOfDay();
-        LocalDateTime tomorrow = today.plusDays(1).atStartOfDay();
+        LocalDate rankingStart = today.minusDays(30);
         VisitorSummaryVO summary = new VisitorSummaryVO();
         summary.setTotalVisitors(nvl(visitorMapper.countAllVisitors()));
-        summary.setTodayVisitors(nvl(visitorMapper.countVisitorsBetween(todayStart, tomorrow)));
         summary.setTotalPageViews(nvl(visitorMapper.selectCount(null)));
-
-        LambdaQueryWrapper<VisitorEvent> todayViews = new LambdaQueryWrapper<>();
-        todayViews.ge(VisitorEvent::getCreateTime, todayStart).lt(VisitorEvent::getCreateTime, tomorrow);
-        summary.setTodayPageViews(nvl(visitorMapper.selectCount(todayViews)));
         summary.setArticleViews(totalArticleViews());
 
-        summary.setDaily(buildDailyStatistics(today));
-        summary.setTopPages(getTopPages());
-        summary.setTopSources(getTopSources());
+        // 日期轴始终以今天收尾（无事件也补零），卡片与折线图共用同一次聚合。
+        List<VisitorSummaryVO.Daily> daily = buildDailyStatistics(today);
+        summary.setDaily(daily);
+        summary.setTodayVisitors(daily.getLast().getVisitors());
+        summary.setTodayPageViews(daily.getLast().getPageViews());
+        summary.setTopPages(getTopPages(rankingStart));
+        summary.setTopSources(getTopSources(rankingStart));
         return summary;
     }
 
@@ -117,14 +114,14 @@ public class VisitorServiceImpl implements VisitorService {
         int size = pageSize == null || pageSize < 1 ? 20 : Math.min(pageSize, 100);
         Page<VisitorEvent> eventPage = new Page<>(current, size);
         LambdaQueryWrapper<VisitorEvent> wrapper = new LambdaQueryWrapper<>();
-        wrapper.orderByDesc(VisitorEvent::getCreateTime);
+        wrapper.orderByDesc(VisitorEvent::getCreateTime, VisitorEvent::getId);
         IPage<VisitorEvent> result = visitorMapper.selectPage(eventPage, wrapper);
         IPage<VisitorRecordVO> records = new Page<>(result.getCurrent(), result.getSize(), result.getTotal());
         records.setRecords(result.getRecords().stream().map(event -> {
             VisitorRecordVO vo = new VisitorRecordVO();
             vo.setId(event.getId());
-            vo.setVisitor(event.getVisitorHash().substring(0, 12));
-            vo.setNetwork(event.getIpHash().substring(0, 12));
+            vo.setVisitor(hashPrefix(event.getVisitorHash()));
+            vo.setNetwork(hashPrefix(event.getIpHash()));
             vo.setUserAgent(event.getUserAgent());
             vo.setPath(event.getPagePath());
             vo.setReferrer(event.getReferrer());
@@ -135,15 +132,13 @@ public class VisitorServiceImpl implements VisitorService {
         return records;
     }
 
-    /**
-     * 热门页面 Top8：GROUP BY 下推到数据库，替代「LIMIT 20000 明细行 + 内存 HashMap」。
-     * 窗口与旧实现一致（只限下界 30 天前的 0 点，无上界）。值语义唯一的差别：旧实现
-     * 超过 20000 行时静默截断少算，新实现始终全量统计（这是修 bug，不是行为差异）；
-     * 同浏览量路径之间的先后顺序旧实现依赖 HashMap 迭代序（本就未定义），新实现交给
-     * 数据库，同样未定义——测试只断言计数与 Top 集合，不断言并列顺序。
-     */
-    private List<VisitorSummaryVO.TopPage> getTopPages() {
-        LocalDateTime since = LocalDate.now().minusDays(30).atStartOfDay();
+    // 历史数据中不足 12 位的异常值不展示，避免整页失败或泄露原值。
+    private String hashPrefix(String hash) {
+        return hash == null || hash.length() < 12 ? "" : hash.substring(0, 12);
+    }
+
+    /** 与来源榜共用 30 天前零点的下界；浏览量相同按路径排序。 */
+    private List<VisitorSummaryVO.TopPage> getTopPages(LocalDate since) {
         return visitorMapper.selectTopPagePaths(since).stream().map(row -> {
             VisitorSummaryVO.TopPage item = new VisitorSummaryVO.TopPage();
             item.setPath(row.getPath());
@@ -167,8 +162,8 @@ public class VisitorServiceImpl implements VisitorService {
      * 按自然日分桶与逐日窗口逐行等价；缺失的日期补 0，日期轴仍然是 offset 13..0。
      */
     private List<VisitorSummaryVO.Daily> buildDailyStatistics(LocalDate today) {
-        LocalDateTime windowStart = today.minusDays(13).atStartOfDay();
-        LocalDateTime windowEnd = today.plusDays(1).atStartOfDay();
+        LocalDate windowStart = today.minusDays(13);
+        LocalDate windowEnd = today.plusDays(1);
         Map<String, VisitorDailyStat> byDay = new HashMap<>();
         for (VisitorDailyStat row : visitorMapper.selectDailyStats(windowStart, windowEnd)) {
             String day = dayValue(row.getDay());
@@ -211,8 +206,7 @@ public class VisitorServiceImpl implements VisitorService {
     }
 
     /** 近 30 天的来源域名 Top 8（聚合下推到数据库，与热门页面同一窗口约定）。 */
-    private List<VisitorSummaryVO.TopSource> getTopSources() {
-        LocalDateTime since = LocalDate.now().minusDays(30).atStartOfDay();
+    private List<VisitorSummaryVO.TopSource> getTopSources(LocalDate since) {
         return visitorMapper.selectTopReferrerHosts(since).stream().map(row -> {
             VisitorSummaryVO.TopSource item = new VisitorSummaryVO.TopSource();
             item.setHost(row.getHost());

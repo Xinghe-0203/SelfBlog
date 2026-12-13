@@ -363,13 +363,13 @@ import { seoApi } from '@/api/seo'
 import { siteApi } from '@/api/site'
 import { useConfirm } from '@/composables/useConfirm'
 import { useLatestRequest } from '@/composables/useLatestRequest'
+import { useAdminPage } from './useAdminPage'
 import { useSiteStore } from '@/stores/site'
 import type {
   SeoBatchResult,
   SeoDetail,
   SeoIssue,
   SeoOverview,
-  SeoPostRow,
   SeoUpdateRequest
 } from '@/types/seo'
 import Icon from '@/components/common/Icon.vue'
@@ -409,12 +409,9 @@ const issueOptions: Array<{ value: SeoIssue; label: string }> = (
 const siteStore = useSiteStore()
 const router = useRouter()
 const { confirm, ConfirmDialog } = useConfirm()
-const beginListRequest = useLatestRequest().begin
+const beginOverviewRequest = useLatestRequest().begin
 
 const overview = ref<SeoOverview | null>(null)
-const rows = ref<SeoPostRow[]>([])
-const page = ref(1)
-const pages = ref(1)
 const pageSize = 10
 const keyword = ref('')
 const issue = ref<SeoIssue | ''>('')
@@ -422,8 +419,24 @@ const issue = ref<SeoIssue | ''>('')
 const appliedKeyword = ref('')
 const appliedIssue = ref<SeoIssue | ''>('')
 
-const loading = ref(false)
-const error = ref('')
+const {
+  records: rows,
+  page,
+  pages,
+  loading,
+  error,
+  reload: loadPosts,
+  changePage
+} = useAdminPage(
+  (pageNum) =>
+    seoApi.getPosts({
+      pageNum,
+      pageSize,
+      keyword: appliedKeyword.value,
+      issue: appliedIssue.value
+    }),
+  (err) => userMessage(err, '文章列表暂时无法加载。')
+)
 const notice = ref('')
 const batchRunning = ref(false)
 const batchResult = ref<SeoBatchResult | null>(null)
@@ -504,33 +517,12 @@ function userMessage(err: unknown, fallback: string): string {
 }
 
 async function loadOverview() {
+  const isLatest = beginOverviewRequest()
   try {
     const response = await seoApi.getOverview()
-    overview.value = response.data || null
+    if (isLatest()) overview.value = response.data || null
   } catch (err) {
-    error.value = userMessage(err, 'SEO 概览暂时无法加载。')
-  }
-}
-
-async function loadPosts() {
-  const isLatest = beginListRequest()
-  loading.value = true
-  error.value = ''
-  try {
-    const response = await seoApi.getPosts({
-      pageNum: page.value,
-      pageSize,
-      keyword: appliedKeyword.value,
-      issue: appliedIssue.value
-    })
-    if (!isLatest()) return
-    rows.value = response.data?.records || []
-    pages.value = Math.max(1, response.data?.pages || 1)
-  } catch (err) {
-    if (!isLatest()) return
-    error.value = userMessage(err, '文章列表暂时无法加载。')
-  } finally {
-    if (isLatest()) loading.value = false
+    if (isLatest()) error.value = userMessage(err, 'SEO 概览暂时无法加载。')
   }
 }
 
@@ -542,14 +534,7 @@ async function reload() {
 function applyFilters() {
   appliedKeyword.value = keyword.value
   appliedIssue.value = issue.value
-  page.value = 1
-  void loadPosts()
-}
-
-function changePage(next: number) {
-  if (next < 1 || next > pages.value) return
-  page.value = next
-  void loadPosts()
+  void changePage(1)
 }
 
 async function generateOne(postId: number) {

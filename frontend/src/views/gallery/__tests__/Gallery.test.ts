@@ -64,6 +64,23 @@ describe('gallery overlay and access flow', () => {
     expect(document.body.style.overflow).toBe('hidden')
   })
 
+  it('keeps thumbnail, preview and caption indexes aligned after an invalid image', async () => {
+    vi.mocked(galleryApi.getAlbum).mockResolvedValueOnce(
+      response({
+        ...album,
+        photos: [{ id: 20, imageUrl: '', sortOrder: 0, caption: '无效图' }, ...(album.photos || [])]
+      })
+    )
+    const wrapper = await setup()
+    await wrapper.get('.album-card').trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('.photo-tile')).toHaveLength(2)
+    await wrapper.get('.photo-tile:last-child').trigger('click')
+    expect(wrapper.get('.preview-img').attributes('src')).toBe('/uploads/two.jpg')
+    expect(wrapper.get('.preview-caption').text()).toBe('第二张')
+    expect(wrapper.get('.preview-counter').text()).toBe('2 / 2')
+  })
+
   it('preserves password-to-token authorization without fetching locked photos early', async () => {
     vi.mocked(galleryApi.getAlbums).mockResolvedValue(
       response([{ ...album, privateAlbum: true, locked: true, photos: undefined }])

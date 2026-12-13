@@ -4,6 +4,7 @@ import { createMemoryHistory, createRouter } from 'vue-router'
 import { createPinia } from 'pinia'
 import Comments from '../Comments.vue'
 import { publicInteractionApi } from '@/api/public-interactions'
+import { toast } from '@/utils/toast'
 import { llmApi } from '@/api/llm'
 
 /**
@@ -111,6 +112,92 @@ describe('author reply', () => {
 
     expect(wrapper.find('[data-action="reply-input"]').exists()).toBe(false)
     expect(wrapper.text()).toContain('作者回复')
+  })
+})
+
+describe('comment management', () => {
+  it('shows the reason for keeping a parent comment without removing it from the list', async () => {
+    const message = '留言 #5 仍有回复，请先删除回复，或改为隐藏留言'
+    vi.mocked(publicInteractionApi.deleteComment).mockRejectedValue({
+      response: { status: 409, data: { message } }
+    })
+    const wrapper = await setup()
+    await wrapper.get('.danger').trigger('click')
+    await wrapper.get('.btn-primary').trigger('click')
+    await flushPromises()
+
+    expect(publicInteractionApi.deleteComment).toHaveBeenCalledWith(5)
+    expect(toast.error).toHaveBeenCalledWith(message)
+    expect(wrapper.findAll('.comment-card')).toHaveLength(2)
+  })
+
+  it('resets pagination on filter changes and ignores stale responses', async () => {
+    const api = vi.mocked(publicInteractionApi.getAdminComments)
+    const first = response({
+      records: [comment(5, '旧列表')],
+      total: 21,
+      size: 20,
+      current: 1,
+      pages: 2
+    })
+    const hidden = response({
+      records: [comment(8, '已隐藏留言', 0)],
+      total: 1,
+      size: 20,
+      current: 1,
+      pages: 1
+    })
+    let finishPageTwo!: (result: typeof first) => void
+    api
+      .mockResolvedValueOnce(first)
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finishPageTwo = resolve
+          })
+      )
+      .mockResolvedValueOnce(hidden)
+    const wrapper = await setup()
+    await wrapper.get('.pagination button:last-child').trigger('click')
+    await wrapper.get('select').setValue('0')
+    await flushPromises()
+    expect(api).toHaveBeenLastCalledWith({ pageNum: 1, pageSize: 20, status: 0 })
+    finishPageTwo(first)
+    await flushPromises()
+    expect(wrapper.get('.comment-content').text()).toBe('已隐藏留言')
+    expect(wrapper.find('[data-action="reply-input"]').exists()).toBe(false)
+  })
+
+  it('returns to the last available page after hiding the final matching comment', async () => {
+    const api = vi.mocked(publicInteractionApi.getAdminComments)
+    const first = response({
+      records: [comment(5, '第一页')],
+      total: 21,
+      size: 20,
+      current: 1,
+      pages: 2
+    })
+    const wrapper = await setup()
+    api
+      .mockResolvedValueOnce(first)
+      .mockResolvedValueOnce(
+        response({ ...first.data, records: [comment(9, '第二页')], current: 2 })
+      )
+      .mockResolvedValueOnce(response({ records: [], total: 20, size: 20, current: 2, pages: 1 }))
+      .mockResolvedValueOnce(response({ ...first.data, total: 20, pages: 1 }))
+    await wrapper.get('select').setValue('1')
+    await flushPromises()
+    await wrapper.get('.pagination button:last-child').trigger('click')
+    await flushPromises()
+    await wrapper
+      .findAll('button')
+      .find((button) => button.text() === '隐藏')!
+      .trigger('click')
+    await flushPromises()
+    expect(publicInteractionApi.updateCommentStatus).toHaveBeenCalledWith(9, 0)
+    expect(api).toHaveBeenLastCalledWith({ pageNum: 1, pageSize: 20, status: 1 })
+    expect(wrapper.get('.comment-content').text()).toBe('第一页')
+    expect(wrapper.get('.pagination span').text()).toBe('1 / 1')
   })
 })
 

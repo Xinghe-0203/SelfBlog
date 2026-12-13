@@ -97,7 +97,7 @@ class GuestCommentServiceImplTest {
         jdbc.update("INSERT INTO blog_post (id, user_id, title, summary, content, category, status, "
                         + "comment_count, create_time, update_time, is_deleted) VALUES (?, 1, ?, ?, ?, ?, "
                         + status + ", " + commentCount + ", "
-                        + "TIMESTAMP '2026-10-16 09:00:00', TIMESTAMP '2026-10-16 09:00:00', " + deleted + ")",
+                        + "'2026-10-16 09:00:00', '2026-10-16 09:00:00', " + deleted + ")",
                 id, "访客留言测试文章", "摘要", "正文", "随笔");
     }
 
@@ -375,6 +375,14 @@ class GuestCommentServiceImplTest {
     }
 
     @Test
+    @DisplayName("超过去重窗口后同一访客可以再次提交相同内容")
+    void oldCommentDoesNotBlockResubmission() {
+        Long id = guestCommentService.createComment(request(VISITOR_ID, "访客甲", "相同留言"));
+        jdbc.update("UPDATE guest_comment SET create_time = '2000-01-01 00:00:00' WHERE id = ?", id);
+        assertNotNull(guestCommentService.createComment(request(VISITOR_ID, "访客甲", "相同留言")));
+    }
+
+    @Test
     @DisplayName("链接超过 3 个 → 400；恰好 3 个放行")
     void linkCountIsCapped() {
         GuestCommentRequest tooMany = request(VISITOR_ID, "访客甲",
@@ -433,12 +441,54 @@ class GuestCommentServiceImplTest {
     }
 
     @Test
+    @DisplayName("删除父留言时不能遗留或误删回复，隐藏的回复也要保留")
+    void deleteRequiresRemovingRepliesFirst() {
+        Long parent = seedTopLevel("有回复的留言");
+        Long reply = guestCommentService.replyToComment(parent, "回复");
+        guestCommentService.updateStatus(reply, 0);
+
+        BusinessException error = assertThrows(BusinessException.class, () -> guestCommentService.delete(parent));
+        assertEquals(409, error.getCode());
+        assertTrue(error.getMessage().contains("#" + parent));
+        assertEquals(2, guestCommentService.getAdminComments(1, 20, null).getTotal());
+
+        guestCommentService.delete(reply);
+        guestCommentService.delete(parent);
+        assertEquals(0, guestCommentService.getAdminComments(1, 20, null).getTotal());
+    }
+
+    @Test
+    @DisplayName("同秒留言跨页按 ID 倒序，楼内回复按 ID 正序，后台列表也有稳定顺序")
+    void tiedTimestampsKeepPagesAndRepliesInOrder() {
+        Long first = seedTopLevel("同秒留言一");
+        Long second = seedTopLevel("同秒留言二");
+        Long replyOne = guestCommentService.replyToComment(first, "回复一");
+        Long replyTwo = guestCommentService.replyToComment(first, "回复二");
+        jdbc.update("UPDATE guest_comment SET create_time = '2026-10-16 10:00:00' WHERE post_id = ?", POST_ID);
+
+        var pageOne = guestCommentService.getPublicComments(POST_ID, 1, 1);
+        var pageTwo = guestCommentService.getPublicComments(POST_ID, 2, 1);
+        assertEquals(2, pageOne.getTotal());
+        assertEquals(second, pageOne.getRecords().getFirst().getId());
+        assertEquals(first, pageTwo.getRecords().getFirst().getId());
+        assertEquals(List.of(replyOne, replyTwo), pageTwo.getRecords().getFirst().getReplies()
+                .stream().map(GuestCommentVO::getId).toList());
+
+        var admin = guestCommentService.getAdminComments(1, 4, 1);
+        assertEquals(List.of(replyTwo, replyOne, second, first),
+                admin.getRecords().stream().map(GuestCommentVO::getId).toList());
+    }
+
+    @Test
     @DisplayName("公开列表：顶层留言分页，回复挂在父留言下（按时间正序）")
     void publicListNestsRepliesUnderParents() {
-        Long first = seedTopLevel("较早的顶层");
+        // 故意让 ID 与时间顺序相反，确保时间仍是首要排序键。
         Long second = seedTopLevel("较晚的顶层");
-        guestCommentService.replyToComment(first, "回复一");
-        guestCommentService.replyToComment(first, "回复二");
+        Long first = seedTopLevel("较早的顶层");
+        Long laterReply = guestCommentService.replyToComment(first, "回复二");
+        Long earlierReply = guestCommentService.replyToComment(first, "回复一");
+        jdbc.update("UPDATE guest_comment SET create_time = '2026-10-16 10:00:00' WHERE id IN (?, ?)", first, earlierReply);
+        jdbc.update("UPDATE guest_comment SET create_time = '2026-10-16 11:00:00' WHERE id IN (?, ?)", second, laterReply);
 
         var page = guestCommentService.getPublicComments(POST_ID, 1, 20);
         assertEquals(2, page.getTotal(), "总数只算顶层留言");

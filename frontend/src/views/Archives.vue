@@ -26,6 +26,11 @@ const error = ref('')
 /** 挂载与「重新加载」都会发请求：被取代的那一次不得再追加或覆盖列表。 */
 const beginArchiveRequest = useLatestRequest().begin
 
+// 与归档分组使用同一个发布日历日，避免 UTC 午夜在西半球变成上月末。
+function calendarLabel(date: string, pattern: string) {
+  return date ? formatDate(`${date.slice(0, 10)}T00:00:00`, pattern) : ''
+}
+
 const archiveGroups = computed<ArchiveGroup[]>(() => {
   const groups = new Map<string, PostArchiveItem[]>()
   for (const post of posts.value) {
@@ -40,7 +45,7 @@ const archiveGroups = computed<ArchiveGroup[]>(() => {
     .sort(([left], [right]) => right.localeCompare(left))
     .map(([key, groupedPosts]) => ({
       key,
-      label: key === 'undated' ? '日期未记录' : formatDate(`${key}-01`, 'YYYY年 MM月'),
+      label: key === 'undated' ? '日期未记录' : calendarLabel(`${key}-01`, 'YYYY年 MM月'),
       posts: groupedPosts
     }))
 })
@@ -93,7 +98,7 @@ onMounted(fetchArchives)
         <ol>
           <li v-for="post in group.posts" :key="post.id">
             <time :datetime="post.createTime">
-              {{ formatDate(post.createTime, 'MM月DD日') }}
+              {{ calendarLabel(post.createTime, 'MM月DD日') }}
             </time>
             <router-link :to="`/post/${post.id}`">{{ post.title }}</router-link>
             <span v-if="showModule('category') && post.category" class="category">{{

@@ -85,12 +85,12 @@ class SeoGenerationServiceTest {
         jdbc.update("DELETE FROM blog_post WHERE id IN (?, ?)", POST_ID, DRAFT_POST_ID);
         jdbc.update("INSERT INTO blog_post (id, user_id, title, summary, content, category, cover_url, status, "
                         + "create_time, update_time, is_deleted) VALUES (?, 1, ?, ?, ?, ?, ?, 1, "
-                        + "TIMESTAMP '2026-10-15 10:00:00', TIMESTAMP '2026-10-15 10:00:00', 0)",
+                        + "'2026-10-15 10:00:00', '2026-10-15 10:00:00', 0)",
                 POST_ID, "Spring Boot 事务传播行为详解", "事务传播行为的摘要",
                 "## 事务传播\n\nREQUIRED 是默认行为，REQUIRES_NEW 会挂起外层事务。", "后端", "/uploads/cover.jpg");
         jdbc.update("INSERT INTO blog_post (id, user_id, title, summary, content, category, cover_url, status, "
                         + "create_time, update_time, is_deleted) VALUES (?, 1, ?, ?, ?, ?, ?, 0, "
-                        + "TIMESTAMP '2026-10-15 10:00:00', TIMESTAMP '2026-10-15 10:00:00', 0)",
+                        + "'2026-10-15 10:00:00', '2026-10-15 10:00:00', 0)",
                 DRAFT_POST_ID, "草稿文章", "草稿摘要", "草稿正文", "后端", null);
     }
 
@@ -299,7 +299,7 @@ class SeoGenerationServiceTest {
         jdbc.update("DELETE FROM blog_post WHERE id = ?", secondId);
         jdbc.update("INSERT INTO blog_post (id, user_id, title, summary, content, category, cover_url, status, "
                         + "create_time, update_time, is_deleted) VALUES (?, 1, ?, ?, ?, ?, ?, 1, "
-                        + "TIMESTAMP '2026-10-15 10:00:00', TIMESTAMP '2026-10-15 10:00:00', 0)",
+                        + "'2026-10-15 10:00:00', '2026-10-15 10:00:00', 0)",
                 secondId, "第二篇文章", "摘要", "正文内容", "后端", null);
         // 第一篇文章让上游 401，第二篇正常
         server = new StubLlmServer((index, body) -> index == 0

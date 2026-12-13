@@ -11,6 +11,7 @@ type ThemeMode = 'light' | 'dark' | 'system'
 export const useThemeStore = defineStore('theme', () => {
   // 状态
   const isDarkMode = ref(false)
+  const systemDark = ref(false)
   const theme = ref<ThemeMode>('light')
   let mediaQuery: MediaQueryList | null = null
   let mediaHandler: (() => void) | null = null
@@ -20,9 +21,7 @@ export const useThemeStore = defineStore('theme', () => {
   // 计算属性
   const currentTheme = computed<'light' | 'dark'>(() => {
     if (theme.value === 'system') {
-      return (mediaQuery || window.matchMedia('(prefers-color-scheme: dark)')).matches
-        ? 'dark'
-        : 'light'
+      return systemDark.value ? 'dark' : 'light'
     }
     return theme.value
   })
@@ -45,11 +44,10 @@ export const useThemeStore = defineStore('theme', () => {
     // 清理旧监听器
     destroyTheme()
 
-    // 应用主题
+    // 初始化与后续系统变化读取同一个 MediaQueryList。
+    mediaQuery = window.matchMedia('(prefers-color-scheme: dark)')
     applyTheme()
 
-    // 监听系统主题变化
-    mediaQuery = window.matchMedia('(prefers-color-scheme: dark)')
     mediaHandler = () => {
       if (theme.value === 'system') {
         applyTheme()
@@ -77,6 +75,10 @@ export const useThemeStore = defineStore('theme', () => {
     if (themeFrame) cancelAnimationFrame(themeFrame)
     if (themeFrameInner) cancelAnimationFrame(themeFrameInner)
     document.documentElement.classList.add('theme-changing')
+    // matches 本身不具备响应性，更新 ref 才会使 currentTheme 缓存失效。
+    if (theme.value === 'system') {
+      systemDark.value = (mediaQuery ?? window.matchMedia('(prefers-color-scheme: dark)')).matches
+    }
     const effectiveTheme = currentTheme.value
     isDarkMode.value = effectiveTheme === 'dark'
 

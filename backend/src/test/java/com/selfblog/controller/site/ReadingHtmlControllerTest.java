@@ -34,8 +34,8 @@ class ReadingHtmlControllerTest {
 
     @BeforeEach void data() {
         jdbc.update("DELETE FROM blog_post");
-        jdbc.update("INSERT INTO blog_post(id,user_id,title,summary,content,status,is_deleted,create_time,view_count) VALUES(990001,1,'可抓取文章','摘要','## 标题\n\n正文内容段落。',1,0,TIMESTAMP '2026-10-15 10:00:00',5)");
-        jdbc.update("INSERT INTO blog_post(id,user_id,title,content,status,is_deleted,create_time) VALUES(990002,1,'未发布','秘密不可见',0,0,TIMESTAMP '2026-10-16 10:00:00')");
+        jdbc.update("INSERT INTO blog_post(id,user_id,title,summary,content,status,is_deleted,create_time,view_count) VALUES(990001,1,'可抓取文章','摘要','## 标题\n\n正文内容段落。',1,0,'2026-10-15 10:00:00',5)");
+        jdbc.update("INSERT INTO blog_post(id,user_id,title,content,status,is_deleted,create_time) VALUES(990002,1,'未发布','秘密不可见',0,0,'2026-10-16 10:00:00')");
     }
 
     @Test void publishedArticleIsReadableWithoutJavaScriptAndRevalidated() throws Exception {

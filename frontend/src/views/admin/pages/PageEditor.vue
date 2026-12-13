@@ -271,7 +271,9 @@ function requestWrite(action: 'save' | 'publish') {
             :maxlength="field.limit"
             @input="setField(field.key, ($event.target as HTMLInputElement).value)"
           /><small v-if="overridden(field.key)"
-            >{{ fieldValue(field.key).length }} / {{ field.limit }}；介绍留空会隐藏该说明。</small
+            >{{ fieldValue(field.key).length }} / {{ field.limit }}；{{
+              field.hint ?? '介绍留空会隐藏该说明。'
+            }}</small
           >
         </div>
         <label v-if="capability.body" class="page-field" for="page-body"

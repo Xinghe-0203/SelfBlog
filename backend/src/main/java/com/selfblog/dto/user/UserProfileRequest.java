@@ -24,6 +24,7 @@ public class UserProfileRequest {
     private String bio;
 
     @Email(message = "邮箱格式不正确")
+    @Size(max = 100, message = "邮箱长度不能超过100字符")
     @Schema(description = "邮箱")
     private String email;
 }

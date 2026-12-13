@@ -129,50 +129,52 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { formatDate } from '@/utils'
-import { siteApi, type VisitorRecord, type VisitorSummary } from '@/api/site'
-import { useLatestRequest } from '@/composables/useLatestRequest'
+import { siteApi, type VisitorSummary } from '@/api/site'
+import { useAdminPage } from './useAdminPage'
 import Icon from '@/components/common/Icon.vue'
 
 const summary = ref<VisitorSummary | null>(null)
-const records = ref<VisitorRecord[]>([])
-const page = ref(1)
-const pages = ref(1)
-const loading = ref(false)
-const error = ref('')
-/** 翻页与刷新都会发请求：只有最后一次的响应可以写回表格。 */
-const beginVisitorRequest = useLatestRequest().begin
+const summaryLoading = ref(false)
+const summaryError = ref('')
+const {
+  records,
+  page,
+  pages,
+  loading: recordsLoading,
+  error: recordsError,
+  reload: loadRecords,
+  changePage
+} = useAdminPage(
+  (pageNum) => siteApi.getVisitorRecords({ pageNum, pageSize: 20 }),
+  () => '访客记录暂时无法加载，请稍后重试。'
+)
+const loading = computed(() => summaryLoading.value || recordsLoading.value)
+const error = computed(() => recordsError.value || summaryError.value)
 const maxVisitors = computed(() =>
   Math.max(1, ...(summary.value?.daily || []).map((day) => day.visitors))
 )
 
-async function load() {
-  const isLatest = beginVisitorRequest()
-  loading.value = true
-  error.value = ''
+// 翻页只取记录；汇总和趋势图仅在进入页面或手动刷新时更新，任一失败都保留另一部分。
+async function loadSummary() {
+  summaryLoading.value = true
+  summaryError.value = ''
   try {
-    const [summaryResponse, recordsResponse] = await Promise.all([
-      siteApi.getVisitorSummary(),
-      siteApi.getVisitorRecords({ pageNum: page.value, pageSize: 20 })
-    ])
-    if (!isLatest()) return
-    summary.value = summaryResponse.data || null
-    records.value = recordsResponse.data?.records || []
-    pages.value = Math.max(1, recordsResponse.data?.pages || 1)
+    const response = await siteApi.getVisitorSummary()
+    summary.value = response.data || null
   } catch {
-    if (!isLatest()) return
-    error.value = '访客数据暂时无法加载，请稍后重试。'
+    summaryError.value = '访客统计暂时无法加载，请稍后重试。'
   } finally {
-    if (isLatest()) loading.value = false
+    summaryLoading.value = false
   }
 }
 
-function changePage(next: number) {
-  if (next < 1 || next > pages.value) return
-  page.value = next
-  void load()
+function load() {
+  if (summaryLoading.value) return
+  void loadSummary()
+  void loadRecords()
 }
 
-onMounted(() => void load())
+onMounted(load)
 </script>
 
 <style scoped>

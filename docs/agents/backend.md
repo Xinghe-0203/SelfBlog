@@ -65,7 +65,7 @@ Verified on a **real old database**: a SQLite file created by the previous build
 ## Reader HTML, discovery and JSON-LD
 
 - `SpaController` returns server-rendered reading HTML for public history routes; `ReadingPageService` + `ReadingHtmlRenderer` + `ReadingContent` + `SafeMarkdown` build it from published data only. `ReadingPageService` deliberately has **no class-level `@Transactional`**: sharing a transaction with inner "not found" exceptions marks it rollback-only and turns real 404s into 500s (live-audit finding). Use `@Transactional(propagation = NOT_SUPPORTED)` when regression-testing 404 paths.
-- Public HTML must use `PostQueryService.getPublishedPostDetail`/`getPublishedMetadata`, never the author-permissive `getPostDetail`; GET/HEAD must not touch view counters or visitor events. Templates come from the built `static/index.html`; a missing template is 503, not an empty page.
+- Public HTML uses `PostQueryService.getPublishedPostDetail` for article bodies and `getRecentPublishedMetadata` for the recent archive preview. Sitemap pagination uses `getPublishedMetadata`. None may use the author-permissive `getPostDetail`; GET/HEAD must not touch view counters or visitor events. Templates come from the built `static/index.html`; a missing template is 503, not an empty page.
 - Successful reader HTML (200) is served with `ETag` + `Cache-Control: public, max-age=0, must-revalidate`; error pages and the SPA shell stay `no-store`. Recompute the ETag from the rendered bytes; don't cache page HTML in process memory.
 - `SafeMarkdown` must match the browser's GFM output (`marked` + DOMPurify): tables, strikethrough and task lists are enabled via commonmark extensions; task-list checkboxes are stripped on both sides (Jsoup safelist / DOMPurify `FORBID_TAGS`) while the item text stays. The shared fixture is `docs/fixtures/gfm-sample.md`, asserted by both `SafeMarkdownTest` and the frontend `markdownGfm.test.ts` — update both when changing markdown features.
 - `SiteOrigin` owns the canonical origin (`SITE_BASE_URL`, validated http(s) origin). Once configured, `Host`/`X-Forwarded-*` cannot change canonical/feeds/sitemap. The rendered HTML carries `meta[name=selfblog-site-origin]`, which `frontend/src/composables/useSeoMeta.ts` prefers over `window.location.origin`.
@@ -135,8 +135,8 @@ Verified on a **real old database**: a SQLite file created by the previous build
   计数来自 `BlogTagMapper.selectTagsWithPostCounts()` 的**一条** `LEFT JOIN + GROUP BY` 聚合查询
   （不是逐标签 N+1）。**只数 status=1 且 is_deleted=0 的文章**：草稿与已删除文章不公开，
   计数里也不能出现（否则公开页面会泄露「有几篇草稿」）。关联表 `blog_post_tag.is_deleted=0` 同样要过滤。
-  排序：`postCount DESC, name ASC`。缓存在 `hotTagsCache` 的 `'tagsWithCounts'` 键，
-  与 `allTags` 同属一个缓存、同一批写方法整体失效。
+  排序：`postCount DESC, name ASC`。缓存在 `trendingCache` 的 `'tagsWithCounts'` 键，
+  与文章列表一起在文章发布、改标签、删除、恢复、标签写入时失效；`allTags` 保留在 `hotTagsCache`。
 - **`/tags` 只列有已发布文章的标签**（`postCount > 0`），0 篇的标签不进公开索引；
   **空标签页（`/tag/{id}` 无已发布文章）保持可访问但 `noindex,follow`** ——
   只有标题的清单页是薄内容。有文章后无需手工操作，下次抓取自动恢复 `index,follow`。
@@ -156,8 +156,8 @@ Verified on a **real old database**: a SQLite file created by the previous build
 
 ## Full-text feeds (2026-11-07, v2.0.30 batch 4)
 
-- `/feed.xml` + `/atom.xml` carry the full article body rendered through the **same `SafeMarkdown` entry point the reader HTML uses** — the GFM-parity contract now spans three surfaces (reader HTML, admin preview, feeds). RSS `content:encoded` is CDATA with `]]>` split (`cdata()` helper, defense-in-depth since SafeMarkdown escapes `>` anyway); Atom `content type="html"` reuses the existing `escape()`. The original `<description>` summary is unchanged.
-- **`feedCache`** (5 min, maximumSize 20): the `@Cacheable` key on the controller methods **includes the resolved origin** (`@siteOrigin.resolve(#request) + ':rss'|':atom'`) — the origin can fall back to the per-request host, and feed links are absolute, so different origins must not share entries. `BlogPostServiceImpl`'s nine write methods all evict it; tag/like/collect writes do NOT (feeds render no tags).
+- `/feed.xml`, `/atom.xml` and `/feed.json` obtain up to 100 recent published bodies in one `getRecentPublishedForFeed` query and render through the **same `SafeMarkdown` entry point the reader HTML uses** — the GFM-parity contract now spans three surfaces (reader HTML, admin preview, feeds). RSS `content:encoded` is CDATA with `]]>` split (`cdata()` helper, defense-in-depth since SafeMarkdown escapes `>` anyway); Atom `content type="html"` reuses the existing `escape()`. The original `<description>` summary is unchanged.
+- **`feedCache`** (5 min, 16 MiB estimated UTF-16 key + body weight, at most 20 completed documents): `FeedDocumentCache` is the Spring cache cleared by article and settings writes. The controller resolves the origin **once** for the cache key and absolute links; RSS, Atom and JSON have distinct keys. Concurrent readers share the same pending result. Never put a result back after rendering: a write can evict its placeholder mid-render. Oversized feeds are returned intact but not retained.
 - Tests parse both feeds with `DocumentBuilderFactory` and pin cache no-rerender via `@SpyBean SafeMarkdown`. `postLicense` (≤200 chars, blank = off) registered in the usual three places.
 
 ## Breadcrumb JSON-LD & suggest budget (2026-11-07, v2.0.30 batch 3)

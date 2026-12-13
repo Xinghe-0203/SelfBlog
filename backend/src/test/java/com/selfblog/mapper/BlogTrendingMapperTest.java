@@ -34,7 +34,7 @@ class BlogTrendingMapperTest {
         mapper.upsert(trending(800001L, 10.0, 10));
         mapper.upsert(trending(800001L, 25.0, 25));
 
-        List<BlogTrending> rows = mapper.selectByPostIdAndDate(800001L, DAY.atStartOfDay(), DAY.plusDays(1).atStartOfDay());
+        List<BlogTrending> rows = mapper.selectByPostIdAndDate(800001L, DAY, DAY.plusDays(1));
         assertEquals(1, rows.size(), "同一篇文章同一天只应有一行");
         assertEquals(25.0, rows.get(0).getScore());
     }
@@ -49,9 +49,31 @@ class BlogTrendingMapperTest {
         assertEquals(0, jdbc.queryForObject(
                 "SELECT is_deleted FROM blog_trending WHERE post_id = ?", Integer.class, 800002L),
                 "upsert 应把逻辑删除标记复位，否则这一天的数据永远不可见");
-        List<BlogTrending> rows = mapper.selectByPostIdAndDate(800002L, DAY.atStartOfDay(), DAY.plusDays(1).atStartOfDay());
+        List<BlogTrending> rows = mapper.selectByPostIdAndDate(800002L, DAY, DAY.plusDays(1));
         assertEquals(1, rows.size(), "恢复后仍应只有一行");
         assertEquals(30.0, rows.get(0).getScore());
+    }
+
+    @Test
+    void batchDateBoundsAreInclusiveThenExclusiveAndMapTheDay() {
+        BlogTrending next = trending(800003L, 47.0, 47);
+        next.setStatDate(DAY.plusDays(1));
+        mapper.upsertBatch(List.of(trending(800003L, 22.0, 22), next));
+        var rows = mapper.selectByPostIdsAndDate(List.of(800003L), DAY, DAY.plusDays(1));
+        assertEquals(1, rows.size());
+        assertEquals(22.0, rows.getFirst().getScore());
+        assertEquals(DAY, rows.getFirst().getStatDate());
+    }
+
+    @Test
+    void repeatedDailyUpsertsKeepTheSameRowId() {
+        mapper.upsert(trending(800004L, 12.0, 12));
+        String idQuery = "SELECT id FROM blog_trending WHERE post_id = 800004";
+        Long id = jdbc.queryForObject(idQuery, Long.class);
+        mapper.upsertBatch(List.of(trending(800004L, 15.0, 15)));
+        assertEquals(id, jdbc.queryForObject(idQuery, Long.class));
+        mapper.upsert(trending(800004L, 17.0, 17));
+        assertEquals(id, jdbc.queryForObject(idQuery, Long.class));
     }
 
     private BlogTrending trending(Long postId, double score, int views) {

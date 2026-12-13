@@ -48,22 +48,22 @@ public class BlogTagServiceImpl extends ServiceImpl<BlogTagMapper, BlogTag> impl
     /**
      * 公开标签索引（标签 + 已发布文章数）。
      *
-     * <p>与 listAllTags 共用 hotTagsCache 的另一个键：标签的写路径（create /
-     * update / delete / getOrCreate）都用 allEntries=true 整体失效这两个缓存，
-     * 所以计数不会与标签列表不同步。</p>
+     * <p>计数还依赖文章状态与关联。文章和标签的写路径都会清理 trendingCache；
+     * 不带计数的 allTags 则继续留在 hotTagsCache。</p>
      *
      * <p>计数来自一条 LEFT JOIN + GROUP BY 的聚合查询，不是逐标签 N+1：
      * 标签页一次请求只打一条 SQL。</p>
      */
     @Override
-    @Cacheable(value = CaffeineCacheConfig.HOT_TAGS_CACHE, key = "'tagsWithCounts'")
+    @Cacheable(value = CaffeineCacheConfig.TRENDING_CACHE, key = "'tagsWithCounts'")
     @Transactional(readOnly = true)
     public List<TagWithCountVO> listTagsWithCounts() {
         return baseMapper.selectTagsWithPostCounts();
     }
 
     @Override
-    @CacheEvict(value = {CaffeineCacheConfig.HOT_TAGS_CACHE, CaffeineCacheConfig.CATEGORY_CACHE}, allEntries = true)
+    @CacheEvict(value = {CaffeineCacheConfig.HOT_TAGS_CACHE, CaffeineCacheConfig.CATEGORY_CACHE,
+            CaffeineCacheConfig.TRENDING_CACHE}, allEntries = true)
     @Transactional(rollbackFor = Exception.class)
     public BlogTag createTag(String name) {
         if (name == null || name.trim().isEmpty()) {
@@ -98,7 +98,8 @@ public class BlogTagServiceImpl extends ServiceImpl<BlogTagMapper, BlogTag> impl
     }
 
     @Override
-    @CacheEvict(value = {CaffeineCacheConfig.HOT_TAGS_CACHE, CaffeineCacheConfig.CATEGORY_CACHE}, allEntries = true)
+    @CacheEvict(value = {CaffeineCacheConfig.HOT_TAGS_CACHE, CaffeineCacheConfig.CATEGORY_CACHE,
+            CaffeineCacheConfig.TRENDING_CACHE}, allEntries = true)
     @Transactional(rollbackFor = Exception.class)
     public Long getOrCreateTag(String name) {
         if (name == null || name.trim().isEmpty()) {
@@ -145,11 +146,21 @@ public class BlogTagServiceImpl extends ServiceImpl<BlogTagMapper, BlogTag> impl
         return raw;
     }
 
+    // 管理端重命名走 updateById；列表卡片中也缓存了标签名。
+    @Override
+    @CacheEvict(value = {CaffeineCacheConfig.HOT_TAGS_CACHE, CaffeineCacheConfig.CATEGORY_CACHE,
+            CaffeineCacheConfig.TRENDING_CACHE}, allEntries = true)
+    @Transactional(rollbackFor = Exception.class)
+    public boolean updateById(BlogTag tag) {
+        return baseMapper.updateById(tag) > 0;
+    }
+
     @Override
     // 软删除（removeById 走全局逻辑删除）也要失效：hotTagsCache 的 allTags，
     // 以及 categoryCache 里 tagsByPost:* 的关联缓存——审计发现标签写路径从不清理
     // categoryCache，文章的标签树会 stale 到 30 分钟 TTL。
-    @CacheEvict(value = {CaffeineCacheConfig.HOT_TAGS_CACHE, CaffeineCacheConfig.CATEGORY_CACHE}, allEntries = true)
+    @CacheEvict(value = {CaffeineCacheConfig.HOT_TAGS_CACHE, CaffeineCacheConfig.CATEGORY_CACHE,
+            CaffeineCacheConfig.TRENDING_CACHE}, allEntries = true)
     @Transactional(rollbackFor = Exception.class)
     public void deleteTag(Long tagId) {
         if (!SecurityUtils.isCurrentUserAdmin()) {

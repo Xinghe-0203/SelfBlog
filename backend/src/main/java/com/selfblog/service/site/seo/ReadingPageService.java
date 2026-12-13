@@ -6,7 +6,6 @@ import com.selfblog.dto.post.PostQueryRequest;
 import com.selfblog.dto.site.PageModels.PageConfig;
 import com.selfblog.dto.site.PageModels.PageStyle;
 import com.selfblog.dto.site.PageModels.PublicPage;
-import com.selfblog.entity.BlogPost;
 import com.selfblog.entity.BlogTag;
 import com.selfblog.entity.PostSeo;
 import com.selfblog.mapper.PostSeoMapper;
@@ -26,8 +25,10 @@ import org.springframework.transaction.annotation.Transactional;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.List;
 import java.util.Set;
 import java.util.regex.Pattern;
@@ -124,10 +125,7 @@ public class ReadingPageService {
 
     private SeoModels.ReadingPage archives(SeoModels.SiteInfo site) {
         PageConfig config = config("archives");
-        List<BlogPost> published = posts.getPublishedMetadata(1, MAX_LIST).getRecords();
-        List<SeoModels.Entry> entries = published.stream()
-                .sorted(Comparator.comparing(BlogPost::getCreateTime, Comparator.nullsLast(Comparator.reverseOrder()))
-                        .thenComparing(BlogPost::getId, Comparator.reverseOrder()))
+        List<SeoModels.Entry> entries = posts.getRecentPublishedMetadata(MAX_LIST).stream()
                 .map(post -> new SeoModels.Entry("/post/" + post.getId(), post.getTitle(), post.getSummary(), date(post.getCreateTime())))
                 .toList();
         String title = config.title() != null ? config.title() : "文章归档";
@@ -215,7 +213,8 @@ public class ReadingPageService {
         String cover = firstNonBlank(detail.getCoverImage(), seoImage(config));
         String shareImage = SeoFallback.ogImage(seo == null ? null : seo.getOgImageUrl(),
                 cover, settings.getSettings().get("siteLogoUrl"));
-        String published = detail.getCreateTime() == null ? null : detail.getCreateTime().toString();
+        String published = detail.getCreateTime() == null ? null : DateTimeFormatter.ISO_OFFSET_DATE_TIME.format(
+                detail.getCreateTime().atZone(ZoneId.systemDefault()).truncatedTo(ChronoUnit.SECONDS));
         String title = suffix(SeoFallback.title(seo == null ? null : seo.getSeoTitle(), detail.getTitle()), config);
         return page(200, SeoModels.Kind.POST, "post", config,
                 meta(documentTitle(title, site), description, cover, "article", "/post/" + detail.getId(),

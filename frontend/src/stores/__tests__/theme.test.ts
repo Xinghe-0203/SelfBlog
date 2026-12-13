@@ -4,11 +4,13 @@ import { useThemeStore } from '../theme'
 
 describe('Theme Store', () => {
   beforeEach(() => {
+    localStorage.removeItem('edu_theme')
     setActivePinia(createPinia())
   })
   afterEach(() => {
     useThemeStore().destroyTheme()
     document.documentElement.classList.remove('dark-mode', 'theme-changing')
+    localStorage.removeItem('edu_theme')
     vi.unstubAllGlobals()
   })
 
@@ -31,6 +33,26 @@ describe('Theme Store', () => {
     const store = useThemeStore()
     expect(store.theme).toBeDefined()
     expect(['light', 'dark', 'system']).toContain(store.theme)
+  })
+
+  it('tracks live OS changes only in system mode', () => {
+    const media = Object.assign(new EventTarget(), { matches: false })
+    vi.stubGlobal('matchMedia', () => media)
+    const store = useThemeStore()
+    store.initTheme()
+    store.toggleTheme()
+    store.toggleTheme()
+    expect(store.currentTheme).toBe('light')
+    media.matches = true
+    media.dispatchEvent(new Event('change'))
+    expect(document.documentElement.classList.contains('dark-mode')).toBe(true)
+    expect(store.currentTheme).toBe('dark')
+    expect(store.isDarkMode).toBe(true)
+    expect(localStorage.getItem('edu_theme')).toBe('system')
+    store.toggleTheme()
+    expect(store.isDarkMode).toBe(false)
+    media.dispatchEvent(new Event('change'))
+    expect(store.isDarkMode).toBe(false)
   })
 
   it('should toggle theme', () => {

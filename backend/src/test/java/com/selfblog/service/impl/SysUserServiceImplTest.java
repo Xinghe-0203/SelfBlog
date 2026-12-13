@@ -502,6 +502,42 @@ public class SysUserServiceImplTest {
     }
 
     @Test
+    void profileAndStatusChangesPreserveIndependentFields() {
+        Long id = createTestUser("profile_changes", "user").getId();
+        sysUserService.updateUserProfile(id, "First", "Biography", TEST_EMAIL);
+        sysUserService.banUser(id, true);
+        sysUserService.updateUserProfile(id, " Updated ", null, null);
+        SysUser saved = sysUserMapper.selectById(id);
+        assertEquals("Updated", saved.getNickname());
+        assertEquals("Biography", saved.getBio());
+        assertEquals(TEST_EMAIL, saved.getEmail());
+        assertEquals(0, saved.getStatus());
+        sysUserService.updateUserStatus(id, 1, id + 1);
+        assertEquals(1, sysUserMapper.selectById(id).getStatus());
+        assertEquals(400, assertThrows(BusinessException.class,
+                () -> sysUserService.updateUserStatus(id, 2, id + 1)).getCode());
+    }
+
+    @Test
+    void profileChecksStoredColumnWidthsAndLeavesPreviousValuesIntact() {
+        Long id = createTestUser("profile_widths", "admin").getId();
+        String email = "a".repeat(60) + "@" + "b".repeat(34) + ".test";
+        String nickname = "A".repeat(50);
+        String bio = "B".repeat(200);
+        sysUserService.updateUserProfile(id, nickname, bio, email);
+        assertEquals(400, assertThrows(BusinessException.class,
+                () -> sysUserService.updateUserProfile(id, "New", null, email + "s")).getCode());
+        assertEquals(400, assertThrows(BusinessException.class,
+                () -> sysUserService.updateUserProfile(id, "R&D ".repeat(10), null, null)).getCode());
+        assertEquals(400, assertThrows(BusinessException.class,
+                () -> sysUserService.updateUserProfile(id, "New", "& ".repeat(100), null)).getCode());
+        SysUser saved = sysUserMapper.selectById(id);
+        assertEquals(nickname, saved.getNickname());
+        assertEquals(bio, saved.getBio());
+        assertEquals(email, saved.getEmail());
+    }
+
+    @Test
     void profileImagesRespectColumnLimitsAndCoverCanBeCleared() {
         Long id = createTestUser("profile_images", "admin").getId();
         String avatar = "/" + "a".repeat(254);

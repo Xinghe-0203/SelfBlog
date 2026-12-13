@@ -4,10 +4,12 @@ import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.selfblog.entity.BlogTrending;
+import com.selfblog.vo.content.HotContentVO;
+import com.selfblog.vo.content.HotPostVO;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 
-import java.time.LocalDateTime;
+import java.time.LocalDate;
 import java.util.List;
 
 /**
@@ -19,35 +21,40 @@ public interface BlogTrendingMapper extends BaseMapper<BlogTrending> {
     /**
      * 根据文章ID和日期查询趋势记录
      * @param postId 文章ID
-     * @param dateStart 日期范围开始
-     * @param dateEnd 日期范围结束
+     * @param dateStart 统计日期起点（含）
+     * @param dateEnd 统计日期终点（不含）
      * @return 趋势记录列表
      */
     List<BlogTrending> selectByPostIdAndDate(@Param("postId") Long postId,
-                                             @Param("dateStart") LocalDateTime dateStart,
-                                             @Param("dateEnd") LocalDateTime dateEnd);
+                                             @Param("dateStart") LocalDate dateStart,
+                                             @Param("dateEnd") LocalDate dateEnd);
 
     /**
      * 批量根据文章ID和日期查询趋势记录（优化N+1问题）
      * @param postIds 文章ID列表
-     * @param dateStart 日期范围开始
-     * @param dateEnd 日期范围结束
+     * @param dateStart 统计日期起点（含）
+     * @param dateEnd 统计日期终点（不含）
      * @return 趋势记录列表
      */
     List<BlogTrending> selectByPostIdsAndDate(@Param("postIds") List<Long> postIds,
-                                              @Param("dateStart") LocalDateTime dateStart,
-                                              @Param("dateEnd") LocalDateTime dateEnd);
+                                              @Param("dateStart") LocalDate dateStart,
+                                              @Param("dateEnd") LocalDate dateEnd);
 
     /**
      * 获取热门文章列表（按热度评分降序）
      * @param page 分页参数
-     * @param dateStart 日期范围开始
-     * @param dateEnd 日期范围结束
+     * @param dateStart 统计日期起点（含）
+     * @param dateEnd 统计日期终点（不含）
      * @return 分页结果
      */
-    IPage<BlogTrending> selectHotPosts(@Param("page") Page<BlogTrending> page,
-                                       @Param("dateStart") LocalDateTime dateStart,
-                                       @Param("dateEnd") LocalDateTime dateEnd);
+    IPage<HotPostVO> selectHotPosts(@Param("page") Page<HotPostVO> page,
+                                       @Param("dateStart") LocalDate dateStart,
+                                       @Param("dateEnd") LocalDate dateEnd);
+
+    /** 混合榜的文章候选，合并后才确定分页，不额外查全库总数。 */
+    List<HotContentVO> selectHotArticleCards(@Param("dateStart") LocalDate dateStart,
+                                              @Param("dateEnd") LocalDate dateEnd,
+                                              @Param("limit") int limit);
 
     /**
      * 插入或更新趋势记录

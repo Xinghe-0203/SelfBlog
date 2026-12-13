@@ -67,7 +67,8 @@ public class ReadingContent {
         String listTitle = text(page.config(), "listTitle");
         appendEntries(main, page, listTitle == null || listTitle.isBlank() ? "最新文章" : listTitle);
         Element footer = main.appendElement("p").addClass("seo-hint");
-        footer.appendElement("a").attr("href", "/about").text("关于");
+        String about = text(page.config(), "aboutLabel", "").strip();
+        footer.appendElement("a").attr("href", "/about").text(about.isEmpty() ? "关于" : about);
         footer.appendText(" · ");
         footer.appendElement("a").attr("href", "/sitemap.xml").text("站点地图");
     }
@@ -211,7 +212,8 @@ public class ReadingContent {
 
     private void appendEntries(Element main, SeoModels.ReadingPage page, String listTitle) {
         if (page.entries().isEmpty()) {
-            main.appendElement("p").addClass("seo-empty").text("这里还没有发布内容。");
+            String empty = page.kind() == SeoModels.Kind.HOME ? text(page.config(), "empty", "").strip() : "";
+            main.appendElement("p").addClass("seo-empty").text(empty.isEmpty() ? "这里还没有发布内容。" : empty);
             return;
         }
         main.appendElement("h2").text(listTitle);

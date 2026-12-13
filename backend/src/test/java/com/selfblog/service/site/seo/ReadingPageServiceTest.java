@@ -44,12 +44,12 @@ class ReadingPageServiceTest {
         jdbc.update("DELETE FROM blog_post_tag");
         jdbc.update("DELETE FROM photo_album");
         jdbc.update("DELETE FROM site_setting WHERE setting_key LIKE 'page.%'");
-        jdbc.update("INSERT INTO blog_post(id,user_id,title,summary,content,status,is_deleted,create_time,view_count) VALUES(770001,1,'公开文章','公开摘要','## 正文标题\n\n正文内容段落。',1,0,TIMESTAMP '2026-10-15 10:00:00',3)");
-        jdbc.update("INSERT INTO blog_post(id,user_id,title,content,status,is_deleted,create_time) VALUES(770002,1,'未发布草稿','秘密内容',0,0,TIMESTAMP '2026-10-16 10:00:00')");
+        jdbc.update("INSERT INTO blog_post(id,user_id,title,summary,content,status,is_deleted,create_time,view_count) VALUES(770001,1,'公开文章','公开摘要','## 正文标题\n\n正文内容段落。',1,0,'2026-10-15 10:00:00',3)");
+        jdbc.update("INSERT INTO blog_post(id,user_id,title,content,status,is_deleted,create_time) VALUES(770002,1,'未发布草稿','秘密内容',0,0,'2026-10-16 10:00:00')");
         jdbc.update("INSERT INTO blog_tag(id,name,is_deleted) VALUES(660001,'技术',0)");
         jdbc.update("INSERT INTO blog_post_tag(id,post_id,tag_id,is_deleted) VALUES(1,770001,660001,0)");
-        jdbc.update("INSERT INTO photo_album(id,title,description,is_private,password_hash,sort_order,create_time,is_deleted) VALUES(550001,'旅行',NULL,0,NULL,0,TIMESTAMP '2026-10-01 10:00:00',0)");
-        jdbc.update("INSERT INTO photo_album(id,title,description,is_private,password_hash,sort_order,create_time,is_deleted) VALUES(550002,'私密',NULL,1,'x',1,TIMESTAMP '2026-10-01 10:00:00',0)");
+        jdbc.update("INSERT INTO photo_album(id,title,description,is_private,password_hash,sort_order,create_time,is_deleted) VALUES(550001,'旅行',NULL,0,NULL,0,'2026-10-01 10:00:00',0)");
+        jdbc.update("INSERT INTO photo_album(id,title,description,is_private,password_hash,sort_order,create_time,is_deleted) VALUES(550002,'私密',NULL,1,'x',1,'2026-10-01 10:00:00',0)");
     }
     @AfterEach void clearAuth() { SecurityContextHolder.clearContext(); clearSiteCache(); }
 

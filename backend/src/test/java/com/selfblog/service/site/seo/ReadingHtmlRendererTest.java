@@ -10,6 +10,7 @@ import org.jsoup.nodes.Document;
 import org.jsoup.nodes.Element;
 import org.junit.jupiter.api.Test;
 import java.util.List;
+import java.util.Map;
 import static org.junit.jupiter.api.Assertions.*;
 
 class ReadingHtmlRendererTest {
@@ -33,6 +34,18 @@ class ReadingHtmlRendererTest {
         return new SeoModels.ReadingPage(200, kind, kind == SeoModels.Kind.POST ? "post" : "about", config,
                 meta(title, path, true), title, "", List.of(), List.of(),
                 new SeoModels.SiteInfo("示例博客", "站点说明", "示例作者", "作者简介"));
+    }
+
+    @Test void homeCopyUsesPlainTextAndLeavesTheAboutDestinationIntact() {
+        var config = new PageConfig(null, null, null,
+                Map.of("aboutLabel", "作者小记", "empty", "<em>第一篇还在写</em>"), null, null, null);
+        var home = new SeoModels.ReadingPage(200, SeoModels.Kind.HOME, "home", config,
+                meta("首页", "/", true), "首页", "", List.of(), List.of(),
+                new SeoModels.SiteInfo("示例博客", "站点说明", "作者", "简介"));
+        Document doc = Jsoup.parse(renderer.render(home, base));
+        assertEquals("作者小记", doc.selectFirst(".seo-hint a[href=/about]").text());
+        assertEquals("<em>第一篇还在写</em>", doc.selectFirst(".seo-empty").text());
+        assertTrue(doc.select(".seo-empty em").isEmpty());
     }
 
     @Test void readingDocumentReusesBuiltAssetsAndReplacesHeadOnce() {

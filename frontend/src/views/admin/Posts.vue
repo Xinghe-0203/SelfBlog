@@ -4,69 +4,78 @@ import { adminApi } from '@/api/admin'
 import { formatDate } from '@/utils'
 import { toast } from '@/utils/toast'
 import { useConfirm } from '@/composables/useConfirm'
-import { useLatestRequest } from '@/composables/useLatestRequest'
+import { useAdminPage } from './useAdminPage'
 import { useSiteStore } from '@/stores/site'
 import Icon from '@/components/common/Icon.vue'
 import type { Post, TrashPost } from '@/types'
 
 const { confirm, ConfirmDialog } = useConfirm()
 const siteStore = useSiteStore()
-const posts = ref<Post[]>([])
-const keyword = ref('')
-const statusFilter = ref('')
-const currentPage = ref(1)
-const totalPages = ref(1)
-const loading = ref(true)
-const error = ref('')
-const pageSize = 20
-/** 翻页、筛选与删除后重载会并发发请求：只有最后一次的响应可以写回列表与 loading。 */
-const beginPostsRequest = useLatestRequest().begin
-
-/** 当前视图：正常文章列表 / 回收站。回收站的数据形状与分页状态完全独立。 */
 const viewMode = ref<'posts' | 'trash'>('posts')
-const trash = ref<TrashPost[]>([])
-const trashKeyword = ref('')
-const trashPage = ref(1)
-const trashTotalPages = ref(1)
-const trashLoading = ref(false)
-const trashError = ref('')
-/** 正在提交「置顶/恢复/彻底删除」的文章 ID：按钮提交期间禁用，避免连点发出重复请求。 */
 const busyPostId = ref<number | null>(null)
-const beginTrashRequest = useLatestRequest().begin
+const pageSize = 20
 
-const fetchPosts = async () => {
-  const isLatest = beginPostsRequest()
-  loading.value = true
-  error.value = ''
-  try {
-    const response = await adminApi.getPostList({
-      pageNum: currentPage.value,
+// 输入中的搜索词不会改变翻页或操作后重载所用的查询条件。
+const keyword = ref('')
+const appliedKeyword = ref('')
+const statusFilter = ref('')
+const {
+  records: posts,
+  page: currentPage,
+  pages: totalPages,
+  loading,
+  error,
+  reload: fetchPosts,
+  changePage
+} = useAdminPage(
+  (pageNum) =>
+    adminApi.getPostList({
+      pageNum,
       pageSize,
-      keyword: keyword.value.trim() || undefined,
+      keyword: appliedKeyword.value || undefined,
       status: statusFilter.value || undefined
-    })
-    if (!isLatest()) return
-    const data = response.data || {}
-    posts.value = data.records || []
-    totalPages.value = Math.max(1, data.pages || 1)
-  } catch {
-    if (!isLatest()) return
-    posts.value = []
-    error.value = '文章列表暂时无法加载。'
-  } finally {
-    if (isLatest()) loading.value = false
-  }
+    }),
+  () => '文章列表暂时无法加载。'
+)
+
+const trashKeyword = ref('')
+const appliedTrashKeyword = ref('')
+const {
+  records: trash,
+  page: trashPage,
+  pages: trashTotalPages,
+  loading: trashLoading,
+  error: trashError,
+  reload: fetchTrash,
+  changePage: changeTrashPage
+} = useAdminPage(
+  (pageNum) =>
+    adminApi.getTrashList({
+      pageNum,
+      pageSize,
+      keyword: appliedTrashKeyword.value || undefined
+    }),
+  () => '回收站暂时无法加载。'
+)
+
+function submitSearch() {
+  appliedKeyword.value = keyword.value.trim()
+  void changePage(1)
 }
 
-const submitSearch = () => {
-  currentPage.value = 1
-  fetchPosts()
+function submitTrashSearch() {
+  appliedTrashKeyword.value = trashKeyword.value.trim()
+  void changeTrashPage(1)
 }
 
-const changePage = (page: number) => {
-  if (page < 1 || page > totalPages.value) return
-  currentPage.value = page
-  fetchPosts()
+function openTrash() {
+  viewMode.value = 'trash'
+  void changeTrashPage(1)
+}
+
+function backToPosts() {
+  viewMode.value = 'posts'
+  void fetchPosts()
 }
 
 const statusLabel = (status: number) => {
@@ -76,134 +85,79 @@ const statusLabel = (status: number) => {
   return '未发布'
 }
 
-/** 置顶 / 取消置顶：成功后本地更新徽标，再按当前筛选重载（置顶筛选可能变化）。 */
-const togglePin = async (post: Post) => {
+// 两个视图共用同一把提交锁。确认期间也不接受第二次操作，取消和失败都要解锁。
+async function runPostAction(
+  id: number,
+  action: {
+    confirmation?: { message: string; title: string }
+    perform: () => Promise<unknown>
+    success: string
+    failure: string
+  }
+) {
   if (busyPostId.value !== null) return
+  busyPostId.value = id
+  try {
+    const { confirmation } = action
+    if (confirmation && !(await confirm(confirmation.message, confirmation.title))) return
+    await action.perform()
+    toast.success(action.success)
+    // 提交期间可以切换视图。按完成时所在的列表刷新，避免把旧数据留在屏幕上。
+    if (viewMode.value === 'posts') await fetchPosts()
+    else await fetchTrash()
+  } catch {
+    toast.error(action.failure)
+  } finally {
+    busyPostId.value = null
+  }
+}
+
+function togglePin(post: Post) {
   const pinned = !post.pinnedAt
-  busyPostId.value = post.id
-  try {
-    await adminApi.pinPost(post.id, pinned)
-    post.pinnedAt = pinned ? new Date().toISOString() : undefined
-    toast.success(pinned ? '已置顶，前台「最新」列表里会排在最前' : '已取消置顶')
-    await fetchPosts()
-  } catch {
-    toast.error('操作失败，请稍后重试')
-  } finally {
-    busyPostId.value = null
-  }
+  return runPostAction(post.id, {
+    perform: () => adminApi.pinPost(post.id, pinned),
+    success: pinned ? '已置顶，前台「最新」列表里会排在最前' : '已取消置顶',
+    failure: '操作失败，请稍后重试'
+  })
 }
 
-const deletePost = async (post: Post) => {
-  const confirmed = await confirm(
-    `确定删除《${post.title}》吗？文章会进入回收站，之后可以恢复。`,
-    '删除文章'
-  )
-  if (!confirmed) return
-  try {
-    await adminApi.deletePost(post.id)
-    posts.value = posts.value.filter((item) => item.id !== post.id)
-    toast.success('文章已移入回收站')
-    // 本地过滤无法知道服务端剩余总数：回到上一页（若当前页已空）后重新拉取，totalPages 才会更新。
-    if (posts.value.length === 0 && currentPage.value > 1) {
-      currentPage.value -= 1
-    }
-    await fetchPosts()
-  } catch {
-    toast.error('删除失败，请稍后重试')
-  }
+function deletePost(post: Post) {
+  return runPostAction(post.id, {
+    confirmation: {
+      title: '删除文章',
+      message: `确定删除《${post.title}》吗？文章会进入回收站，之后可以恢复。`
+    },
+    perform: () => adminApi.deletePost(post.id),
+    success: '文章已移入回收站',
+    failure: '删除失败，请稍后重试'
+  })
 }
 
-// ==================== 回收站 ====================
-
-const fetchTrash = async () => {
-  const isLatest = beginTrashRequest()
-  trashLoading.value = true
-  trashError.value = ''
-  try {
-    const response = await adminApi.getTrashList({
-      pageNum: trashPage.value,
-      pageSize,
-      keyword: trashKeyword.value.trim() || undefined
-    })
-    if (!isLatest()) return
-    const data = response.data || {}
-    trash.value = data.records || []
-    trashTotalPages.value = Math.max(1, data.pages || 1)
-  } catch {
-    if (!isLatest()) return
-    trash.value = []
-    trashError.value = '回收站暂时无法加载。'
-  } finally {
-    if (isLatest()) trashLoading.value = false
-  }
+function restoreTrash(item: TrashPost) {
+  return runPostAction(item.id, {
+    confirmation: {
+      title: '恢复文章',
+      message: `确定把《${item.title}》恢复到文章列表吗？互动数据与标签会一并恢复。`
+    },
+    perform: () => adminApi.restoreFromTrash(item.id),
+    success: '文章已恢复',
+    failure: '恢复失败，请稍后重试'
+  })
 }
 
-const openTrash = () => {
-  viewMode.value = 'trash'
-  trashPage.value = 1
-  fetchTrash()
+function purgeTrash(item: TrashPost) {
+  return runPostAction(item.id, {
+    confirmation: {
+      title: '彻底删除',
+      message: `确定彻底删除《${item.title}》吗？文章与它的评论、点赞、修订历史都会被永久删除，无法恢复。`
+    },
+    perform: () => adminApi.purgeFromTrash(item.id),
+    success: '文章已彻底删除',
+    failure: '彻底删除失败，请稍后重试'
+  })
 }
 
-const backToPosts = () => {
-  viewMode.value = 'posts'
-  fetchPosts()
-}
-
-const changeTrashPage = (page: number) => {
-  if (page < 1 || page > trashTotalPages.value) return
-  trashPage.value = page
-  fetchTrash()
-}
-
-const submitTrashSearch = () => {
-  trashPage.value = 1
-  fetchTrash()
-}
-
-const restoreTrash = async (item: TrashPost) => {
-  if (busyPostId.value !== null) return
-  const confirmed = await confirm(
-    `确定把《${item.title}》恢复到文章列表吗？互动数据与标签会一并恢复。`,
-    '恢复文章'
-  )
-  if (!confirmed) return
-  busyPostId.value = item.id
-  try {
-    await adminApi.restoreFromTrash(item.id)
-    toast.success('文章已恢复')
-    if (trash.value.length === 1 && trashPage.value > 1) trashPage.value -= 1
-    await fetchTrash()
-  } catch {
-    toast.error('恢复失败，请稍后重试')
-  } finally {
-    busyPostId.value = null
-  }
-}
-
-const purgeTrash = async (item: TrashPost) => {
-  if (busyPostId.value !== null) return
-  const confirmed = await confirm(
-    `确定彻底删除《${item.title}》吗？文章与它的评论、点赞、修订历史都会被永久删除，无法恢复。`,
-    '彻底删除'
-  )
-  if (!confirmed) return
-  busyPostId.value = item.id
-  try {
-    await adminApi.purgeFromTrash(item.id)
-    toast.success('文章已彻底删除')
-    if (trash.value.length === 1 && trashPage.value > 1) trashPage.value -= 1
-    await fetchTrash()
-  } catch {
-    toast.error('彻底删除失败，请稍后重试')
-  } finally {
-    busyPostId.value = null
-  }
-}
-
-watch(statusFilter, () => {
-  currentPage.value = 1
-  fetchPosts()
-})
+watch(statusFilter, () => void changePage(1))
 
 onMounted(fetchPosts)
 </script>
@@ -323,7 +277,9 @@ onMounted(fetchPosts)
                   >
                     {{ post.pinnedAt ? '取消置顶' : '置顶' }}
                   </button>
-                  <button type="button" @click="deletePost(post)">删除</button>
+                  <button type="button" :disabled="busyPostId !== null" @click="deletePost(post)">
+                    删除
+                  </button>
                 </div>
               </td>
             </tr>
@@ -402,7 +358,9 @@ onMounted(fetchPosts)
                   >
                     恢复
                   </button>
-                  <button type="button" @click="purgeTrash(item)">彻底删除</button>
+                  <button type="button" :disabled="busyPostId !== null" @click="purgeTrash(item)">
+                    彻底删除
+                  </button>
                 </div>
               </td>
             </tr>

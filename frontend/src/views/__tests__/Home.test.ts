@@ -2,6 +2,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
+import { ref, type Ref } from 'vue'
+import { pagePreviewKey } from '@/composables/usePageConfig'
+import type { PageConfig } from '@/types/page'
+import { usePagesStore } from '@/stores/pages'
 import Home from '../Home.vue'
 import { postApi } from '@/api/post'
 import { tagApi } from '@/api/tag'
@@ -38,7 +42,7 @@ beforeEach(() => {
   vi.mocked(postApi.getPostList).mockResolvedValue(page([post]))
   vi.mocked(tagApi.getTagsWithCounts).mockResolvedValue({ code: 200, message: 'ok', data: [] })
 })
-async function setup(path = '/', settings: Partial<SiteSettings> = {}) {
+async function setup(path = '/', settings: Partial<SiteSettings> = {}, preview?: Ref<PageConfig>) {
   const pinia = createPinia()
   setActivePinia(pinia)
   useSiteStore().applySettings({
@@ -53,12 +57,27 @@ async function setup(path = '/', settings: Partial<SiteSettings> = {}) {
     routes: [{ path: '/:pathMatch(.*)*', component: { template: '<div />' } }]
   })
   await router.push(path)
-  const wrapper = mount(Home, { global: { plugins: [pinia, router] } })
+  const wrapper = mount(Home, {
+    global: {
+      plugins: [pinia, router],
+      provide: preview ? { [pagePreviewKey as symbol]: { id: 'home', config: preview } } : {}
+    }
+  })
   await flushPromises()
   return { wrapper, router }
 }
 
 describe('home spatial introduction and article list', () => {
+  it('offers a path back from a stale page without dropping the selected sort', async () => {
+    vi.mocked(postApi.getPostList).mockResolvedValueOnce(page([]))
+    const { wrapper, router } = await setup('/?page=8&sort=hot')
+    expect(wrapper.text()).not.toContain('还没有发布文章')
+    await wrapper.get('.state-panel button').trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.query).toEqual({ sort: 'hot' })
+    expect(wrapper.findAll('.article-row')).toHaveLength(1)
+  })
+
   it('uses the landscape only without a cover and avoids repeating the first thumbnail', async () => {
     const empty = await setup()
     expect(empty.wrapper.find('.intro-decor').exists()).toBe(true)
@@ -264,6 +283,53 @@ describe('home article sorting', () => {
 })
 
 describe('home sidebar ordering', () => {
+  it('previews home-only copy as plain text and leaves the published store untouched', async () => {
+    vi.mocked(tagApi.getTagsWithCounts).mockResolvedValue({
+      code: 200,
+      message: 'ok',
+      data: [{ id: 2, name: '写作', postCount: 1 }]
+    })
+    const preview = ref<PageConfig>({
+      text: {
+        authorRole: '主理人',
+        authorBio: '<b>写作笔记</b>',
+        aboutLabel: '我的故事',
+        tagsTitle: '主题',
+        allTagsLabel: '更多主题',
+        archiveLabel: '旧日手记'
+      }
+    })
+    const { wrapper } = await setup('/', {}, preview)
+    expect(wrapper.get('.author-role').text()).toBe('主理人')
+    expect(wrapper.get('.author-card > p').text()).toBe('<b>写作笔记</b>')
+    expect(wrapper.find('.author-card b').exists()).toBe(false)
+    expect(wrapper.get('.intro-description').text()).toBe('来自站点设置的介绍')
+    expect(wrapper.get('a[href="/about"]').text()).toBe('我的故事')
+    expect(wrapper.get('.sidebar-tags').element.previousElementSibling?.textContent).toContain(
+      '主题'
+    )
+    expect(wrapper.get('a[href="/tags"]').text()).toBe('更多主题')
+    expect(wrapper.get('a[href="/archives"]').text()).toBe('旧日手记')
+    preview.value = { text: { authorBio: '', aboutLabel: ' ' } }
+    await flushPromises()
+    expect(wrapper.find('.author-card > p').exists()).toBe(false)
+    expect(wrapper.get('a[href="/about"]').text()).toBe('关于作者')
+    expect(usePagesStore().pages.home).toBeUndefined()
+  })
+
+  it('updates a published empty-state message without replacing the about route', async () => {
+    vi.mocked(postApi.getPostList).mockResolvedValueOnce(page([]))
+    const { wrapper } = await setup()
+    expect(wrapper.get('.state-panel p').text()).toBe('这里还没有发布文章。')
+    usePagesStore().pages.home = {
+      id: 'home',
+      config: { text: { empty: '第一篇还在写。', aboutLabel: '认识我' } }
+    }
+    await flushPromises()
+    expect(wrapper.get('.state-panel p').text()).toBe('第一篇还在写。')
+    expect(wrapper.get('.state-panel a[href="/about"]').text()).toBe('认识我')
+  })
+
   it('counts all published tags, limits the sidebar to twelve and skips empty tags', async () => {
     const tags = Array.from({ length: 14 }, (_, id) => ({ id, name: '主题' + id, postCount: id }))
     vi.mocked(tagApi.getTagsWithCounts).mockResolvedValue({ code: 200, message: 'ok', data: tags })

@@ -90,6 +90,26 @@ class PageServiceImplTest {
         assertFalse(settings.getPublicSettings().keySet().stream().anyMatch(k -> k.startsWith("page.")));
     }
 
+    @Test void homeSidebarCopyIsScopedToThePublishedHomeRevision() {
+        var copy = Map.of("authorRole", "主理人", "authorBio", "", "aboutLabel", "我的故事",
+                "tagsTitle", "分类线索", "allTagsLabel", "浏览所有主题", "archiveLabel", "时光轴",
+                "empty", "第一篇手记正在路上。", "listTitle", "记".repeat(300));
+        var draft = pages.saveDraft("home", 0, null, config(Map.of("text", copy)));
+        assertTrue(pages.getPublished("home").config().text().isEmpty());
+        pages.publish("home", draft.draft().revision());
+        assertEquals(copy, pages.getPublished("home").config().text());
+        assertEquals(copy, pages.getManifest().pages().stream().filter(page -> "home".equals(page.id()))
+                .findFirst().orElseThrow().config().text());
+        assertTrue(pages.getPublished("about").config().text().isEmpty());
+    }
+
+    @Test void homeShortLabelsHaveTheirOwnLimitsAndDoNotExtendOtherPages() {
+        rejects(400, () -> pages.saveDraft("home", 0, null,
+                config(Map.of("text", Map.of("archiveLabel", "字".repeat(15))))));
+        rejects(400, () -> pages.saveDraft("about", 0, null,
+                config(Map.of("text", Map.of("authorBio", "仅首页可用")))));
+    }
+
     @Test void publishingCopiesOnlyTheSavedRevisionAndExplicitEmptySurvives() {
         var saved = pages.saveDraft("about", 0, null, config(Map.of("title", "关于我", "description", "", "body", "## 自我介绍")));
         var published = pages.publish("about", saved.draft().revision());

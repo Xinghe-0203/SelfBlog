@@ -67,17 +67,15 @@ public interface BlogPostMapper extends BaseMapper<BlogPost> {
      */
     Long sumPublishedPostViews();
 
+    /**
+     * 仅在写事务中调用，并且必须早于标签、修订、回收站等普通查询，避免 MySQL 提前建立旧读视图。
+     * 只匹配期望的逻辑删除状态；普通编辑传 0，恢复或彻底删除传 1。
+     */
+    BlogPost selectForMutation(@Param("id") Long id, @Param("deleted") int deleted);
+
     // ==================== 回收站 ====================
     // BlogPost 带 @TableLogic，BaseMapper 的所有查询/更新都会自动追加 is_deleted = 0，
     // 所以「读取或改动已删除文章」只能走下面这些手写语句。
-
-    /**
-     * 按主键读取文章，<b>包括已在回收站里的</b>。回收站恢复与彻底删除前的存在性校验用。
-     *
-     * @param id 文章ID
-     * @return 文章行；不存在时为 null
-     */
-    BlogPost selectIncludingDeleted(@Param("id") Long id);
 
     /**
      * 把文章从回收站放回正常列表。只对 {@code is_deleted = 1} 的行生效。

@@ -20,6 +20,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -60,7 +61,7 @@ class AiModerationServiceTest {
         jdbc.update("DELETE FROM blog_post WHERE id = ?", POST_ID);
         jdbc.update("INSERT INTO blog_post (id, user_id, title, summary, content, category, status, "
                         + "create_time, update_time, is_deleted) VALUES (?, 1, ?, ?, ?, ?, 1, "
-                        + "TIMESTAMP '2026-10-10 09:00:00', TIMESTAMP '2026-10-10 09:00:00', 0)",
+                        + "'2026-10-10 09:00:00', '2026-10-10 09:00:00', 0)",
                 POST_ID, "Spring Boot 事务传播行为详解", "摘要", "正文", "后端");
         insertComment(COMMENT_ID, "张三", "加微信 abc123 领资料", 1);
     }
@@ -93,7 +94,7 @@ class AiModerationServiceTest {
 
     private void insertComment(long id, String nickname, String content, int status) {
         jdbc.update("INSERT INTO guest_comment (id, post_id, visitor_hash, nickname, content, status, create_time) "
-                        + "VALUES (?, ?, ?, ?, ?, ?, TIMESTAMP '2026-10-20 12:00:00')",
+                        + "VALUES (?, ?, ?, ?, ?, ?, '2026-10-20 12:00:00')",
                 id, POST_ID, "visitor-hash-" + id, nickname, content, status);
     }
 
@@ -198,6 +199,8 @@ class AiModerationServiceTest {
         insertComment(COMMENT_ID + 1, "李四", "写得很清楚，谢谢", 1);
         insertComment(COMMENT_ID + 2, "王五", "私信我代写论文", 1);
         insertComment(COMMENT_ID + 3, "赵六", "广告但已被隐藏", 0);
+        insertComment(COMMENT_ID + 4, "站长", "站长的回复", 1);
+        jdbc.update("UPDATE guest_comment SET parent_id = ?, is_author = 1 WHERE id = ?", COMMENT_ID, COMMENT_ID + 4);
         server = new AiStubLlmServer((index, body) -> {
             String verdict = body.contains("代写") || body.contains("加微信") ? "block" : "pass";
             return AiStubLlmServer.Reply.ok("{\"verdict\":\"" + verdict + "\",\"reason\":\"判定\"}");
@@ -206,7 +209,8 @@ class AiModerationServiceTest {
 
         AiModerationScanVO vo = moderationService.scan(10);
 
-        assertEquals(3, vo.getScanned(), "只扫 status=1 的三条（含最初的广告留言）");
+        assertEquals(3, vo.getScanned(), "只扫公开的访客留言，不扫站长回复");
+        assertEquals(3, server.callCount());
         assertEquals(2, vo.getFlagged(), "广告留言与代写论文都该被标出");
         assertEquals(2, vo.getItems().size(), "items 只含有问题的");
         assertTrue(vo.getItems().stream().allMatch(item -> !"pass".equals(item.getVerdict())));
@@ -246,6 +250,21 @@ class AiModerationServiceTest {
 
         assertEquals(1, vo.getScanned(), "失败的那条不计入 scanned");
         assertEquals(0, vo.getFlagged());
+    }
+
+    @Test
+    @DisplayName("自动审核不发送已标记垃圾的留言，迟到的结果也不能覆盖人工标记")
+    void automaticModerationRespectsManualDecision() throws Exception {
+        server = new AiStubLlmServer((index, body) -> AiStubLlmServer.Reply.ok("{\"verdict\":\"block\"}"));
+        configureLlm(server.baseUrl());
+        settings.updateSettings(Map.of("llmCommentModeration", "true"));
+        clearSiteCache();
+
+        jdbc.update("UPDATE guest_comment SET status = 2 WHERE id = ?", COMMENT_ID);
+        moderationService.moderateQuietly(COMMENT_ID);
+        assertEquals(0, server.callCount());
+        assertFalse(moderationService.markPendingIfStillPublic(COMMENT_ID));
+        assertEquals(2, statusOf(COMMENT_ID));
     }
 
     @Test

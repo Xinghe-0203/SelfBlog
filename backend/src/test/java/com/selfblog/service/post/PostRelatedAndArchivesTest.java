@@ -2,6 +2,7 @@ package com.selfblog.service.post;
 
 import com.selfblog.common.exception.BusinessException;
 import com.selfblog.config.cache.CaffeineCacheConfig;
+import com.selfblog.mapper.BlogTagMapper;
 import com.selfblog.vo.post.ArchivePostVO;
 import com.selfblog.vo.post.RelatedPostVO;
 import org.junit.jupiter.api.AfterEach;
@@ -42,6 +43,8 @@ class PostRelatedAndArchivesTest {
 
     @Autowired
     private PostQueryService queries;
+    @Autowired
+    private BlogTagMapper tagMapper;
     @Autowired
     private JdbcTemplate jdbc;
     @Autowired
@@ -103,8 +106,8 @@ class PostRelatedAndArchivesTest {
                             String coverUrl, Long viewCount, String created) {
         jdbc.update("INSERT INTO blog_post (id, user_id, title, summary, content, category, cover_url, status, "
                         + "create_time, update_time, is_deleted, view_count) VALUES (?, 42, ?, ?, '正文内容" + id
-                        + "', '随笔', ?, ?, TIMESTAMP '" + created + "', TIMESTAMP '" + created + "', ?, ?)",
-                id, "标题" + id, summary, coverUrl, status, deleted, viewCount);
+                        + "', '随笔', ?, ?, ?, ?, ?, ?)",
+                id, "标题" + id, summary, coverUrl, status, created, created, deleted, viewCount);
     }
 
     private void linkTag(long postId, long tagId, int deleted) {
@@ -126,6 +129,21 @@ class PostRelatedAndArchivesTest {
         assertTrue(related.stream().noneMatch(vo -> vo.getId() == 883005L), "已删除文章不能出现在推荐里");
         assertTrue(related.stream().noneMatch(vo -> vo.getId() == 883008L),
                 "关联行软删除不算共享标签，且其创建时间也排不进兜底");
+    }
+
+    @Test
+    void relatedVisibilityMustBeAppliedBeforeTheLimit() {
+        for (long id = 883100; id <= 883111; id++) {
+            boolean draft = id > 883105;
+            insertPost(id, draft ? 0 : 1, 0, "共享", null, 1L, "2026-01-01 00:00:00");
+            linkTag(id, TAG_JIA, 0);
+            if (draft) linkTag(id, TAG_YI, 0);
+        }
+        assertEquals(List.of(883001L, 883105L, 883104L, 883103L, 883102L),
+                queries.getRelatedPosts(883000L).stream().map(RelatedPostVO::getId).toList());
+        assertEquals(1, tagMapper.deleteById(TAG_YI));
+        assertEquals(List.of(883105L, 883104L, 883103L, 883102L, 883101L),
+                queries.getRelatedPosts(883000L).stream().map(RelatedPostVO::getId).toList());
     }
 
     @Test

@@ -124,15 +124,27 @@ function onKeydown(event: KeyboardEvent): void {
 function onOutside(event: Event): void {
   if (event.target instanceof Node && !root.value?.contains(event.target)) closePanel()
 }
+
+// 非模态浮层不锁住 Tab。离开浮层时收起，避免遮住文章内刚获得焦点的控件。
+// 原触发器留给 togglePanel：指针点击时 focusin 早于 click，抢先关闭会导致二次打开。
+function onFocusIn(event: FocusEvent): void {
+  const target = event.target
+  if (!panel.value || !(target instanceof Element) || target === opener) return
+  if (!root.value?.contains(target) || !target.closest('[data-nav-panel]')) closePanel()
+}
 const onDialog = () => closePanel()
 // resize 是高频事件，fitLinks 每次都要读 getComputedStyle/getBoundingClientRect；
 // 用 rAF 合并同一帧内的多次触发（同 useScrollState / BackToTop 的 ticking 模式），
 // 拖拽窗口时不会每像素一次强制同步布局。
 let resizeFrame = 0
+let viewportWidth = 0
 const onResize = () => {
   if (resizeFrame) return
   resizeFrame = requestAnimationFrame(() => {
     resizeFrame = 0
+    // 移动端软键盘会改变视口高度；不能因此卸载刚获得焦点的搜索框。
+    if (viewportWidth === window.innerWidth) return
+    viewportWidth = window.innerWidth
     closePanel()
     fitLinks()
   })
@@ -148,6 +160,8 @@ watch(
   }
 )
 onMounted(() => {
+  viewportWidth = window.innerWidth
+  document.addEventListener('focusin', onFocusIn)
   document.addEventListener('pointerdown', onOutside)
   document.addEventListener('keydown', onKeydown)
   document.addEventListener('selfblog:dialog-open', onDialog)
@@ -166,6 +180,7 @@ onMounted(() => {
   })
 })
 onBeforeUnmount(() => {
+  document.removeEventListener('focusin', onFocusIn)
   document.removeEventListener('pointerdown', onOutside)
   document.removeEventListener('keydown', onKeydown)
   document.removeEventListener('selfblog:dialog-open', onDialog)

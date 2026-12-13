@@ -21,6 +21,7 @@ import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.time.format.DateTimeParseException;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
 
@@ -187,10 +188,10 @@ public class PostPublishServiceImpl implements PostPublishService {
             throw new BusinessException(400, "只有定时发布中的文章才能立即发布");
         }
         LocalDateTime now = LocalDateTime.now();
-        if (publishRow(postId, now) == 0) {
+        if (publishRow(postId, now, false) == 0) {
             throw new BusinessException(409, "文章状态刚刚发生变化，请刷新后重试");
         }
-        afterPublish(post);
+        finishPublished(List.of(postId));
         log.info("定时文章立即发布：postId={}, operatorId={}", postId, operatorId);
     }
 
@@ -206,24 +207,35 @@ public class PostPublishServiceImpl implements PostPublishService {
 
     /** 以给定「当前时间」发布所有到点的定时文章（测试里用来固定时钟）。 */
     int publishDueScheduledPosts(LocalDateTime now) {
-        // 只取发布后要用的四列；@TableLogic 自动排除回收站里的文章
+        // 候选扫描只取 ID，话题以成功发布时的最新值为准；@TableLogic 自动排除回收站里的文章
         List<BlogPost> due = blogPostMapper.selectPage(new Page<>(1, PUBLISH_BATCH_SIZE, false),
                         new LambdaQueryWrapper<BlogPost>()
-                                .select(BlogPost::getId, BlogPost::getTitle, BlogPost::getUserId, BlogPost::getTopicIds)
+                                .select(BlogPost::getId)
                                 .eq(BlogPost::getStatus, PostStatus.SCHEDULED.getValue())
                                 .le(BlogPost::getScheduledAt, now)
                                 .orderByAsc(BlogPost::getScheduledAt)
                                 .orderByAsc(BlogPost::getId))
                 .getRecords();
-        int published = 0;
-        for (BlogPost post : due) {
-            if (publishRow(post.getId(), now) > 0) {
-                afterPublish(post);
-                published++;
-                log.info("定时文章自动发布：postId={}, title={}", post.getId(), post.getTitle());
-            }
+        return publishDueCandidates(due.stream().map(BlogPost::getId).toList(), now);
+    }
+
+    /** 扫描和写入之间文章可能改期、已被手动发布或删除。只有成功更新的文章才触发上线副作用。 */
+    int publishDueCandidates(List<Long> candidates, LocalDateTime now) {
+        List<Long> published = candidates.stream().filter(id -> publishRow(id, now, true) > 0).toList();
+        if (!published.isEmpty()) {
+            finishPublished(published);
+            log.info("定时文章自动发布：postIds={}", published);
         }
-        return published;
+        return published.size();
+    }
+
+    /** 不沿用扫描时的旧话题，也不逐篇查询。此时本事务已持有成功上线的文章行。 */
+    private void finishPublished(List<Long> published) {
+        blogPostMapper.selectList(new LambdaQueryWrapper<BlogPost>()
+                        .select(BlogPost::getId, BlogPost::getTopicIds)
+                        .in(BlogPost::getId, published)
+                        .orderByAsc(BlogPost::getId))
+                .forEach(this::afterPublish);
     }
 
     // ------------------------------------------------------------------
@@ -231,10 +243,11 @@ public class PostPublishServiceImpl implements PostPublishService {
     // ------------------------------------------------------------------
 
     /** 把一篇定时中的文章改成已发布；状态不是「定时中」则什么都不做并返回 0。 */
-    private int publishRow(Long postId, LocalDateTime now) {
+    private int publishRow(Long postId, LocalDateTime now, boolean dueOnly) {
         return blogPostMapper.update(null, new LambdaUpdateWrapper<BlogPost>()
                 .eq(BlogPost::getId, postId)
                 .eq(BlogPost::getStatus, PostStatus.SCHEDULED.getValue())
+                .le(dueOnly, BlogPost::getScheduledAt, now)
                 .set(BlogPost::getStatus, PostStatus.PUBLISHED.getValue())
                 .set(BlogPost::getScheduledAt, null)
                 // 发布时间取真正上线的时刻，让文章出现在时间线的正确位置
@@ -247,7 +260,7 @@ public class PostPublishServiceImpl implements PostPublishService {
      * 失败就让这次发布整体回滚，下一轮任务重试，而不是留下「已发布但热度没记」的半成品。
      */
     private void afterPublish(BlogPost post) {
-        for (Long topicId : BlogPost.parseTopicIds(post.getTopicIds())) {
+        for (Long topicId : new LinkedHashSet<>(BlogPost.parseTopicIds(post.getTopicIds()))) {
             topicMapper.incrementPostCount(topicId);
         }
         trendingService.updatePostTrending(post.getId());

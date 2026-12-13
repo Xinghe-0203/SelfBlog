@@ -42,7 +42,13 @@ public class LocalSecrets {
             return;
         }
         String key = readOrCreate("jwt.key", 32);
-        env.getPropertySources().addFirst(new MapPropertySource("selfblogLocalKey", Map.of("JWT_SECRET", key)));
+        // Compose 会把 JWT_SECRET 作为空环境变量传入。Spring 对系统环境做别名解析，
+        // 此时直接查 jwt.secret 会命中空串而非 application.yml 的引用；两个名字都要兜底。
+        // 若已明确指定非空的 --jwt.secret，仍保留其优先级。
+        Map<String, Object> defaults = env.getProperty("jwt.secret", "").isBlank()
+                ? Map.of("JWT_SECRET", key, "jwt.secret", key)
+                : Map.of("JWT_SECRET", key);
+        env.getPropertySources().addFirst(new MapPropertySource("selfblogLocalKey", defaults));
     }
 
     public String pendingPassword() {

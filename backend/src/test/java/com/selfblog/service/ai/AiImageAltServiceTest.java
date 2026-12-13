@@ -94,7 +94,7 @@ class AiImageAltServiceTest {
         jdbc.update("DELETE FROM blog_post WHERE id = ?", POST_ID);
         jdbc.update("INSERT INTO blog_post (id, user_id, title, summary, content, category, cover_url, status, "
                         + "create_time, update_time, is_deleted) VALUES (?, 1, ?, ?, ?, ?, ?, 1, "
-                        + "TIMESTAMP '2026-10-14 10:00:00', TIMESTAMP '2026-10-14 10:00:00', 0)",
+                        + "'2026-10-14 10:00:00', '2026-10-14 10:00:00', 0)",
                 POST_ID, "写作时的桌面", "摘要", "正文", "生活", "/uploads/cover.png");
         Files.write(tempDir.resolve("cover.png"), PNG);
     }
@@ -149,7 +149,7 @@ class AiImageAltServiceTest {
         Files.write(photo, PNG);
         jdbc.update("INSERT INTO album_photo (id, album_id, file_path, mime_type, caption, sort_order, "
                         + "create_time, is_deleted) VALUES (?, 1, ?, 'image/png', ?, 0, "
-                        + "TIMESTAMP '2026-10-14 10:00:00', 0)",
+                        + "'2026-10-14 10:00:00', 0)",
                 PHOTO_ID, photo.toString(), "旧图注");
         server = new AiStubLlmServer((index, body) -> AiStubLlmServer.Reply.ok(ONE_ALT));
         configureLlm(server.baseUrl(), "deepseek-flash");

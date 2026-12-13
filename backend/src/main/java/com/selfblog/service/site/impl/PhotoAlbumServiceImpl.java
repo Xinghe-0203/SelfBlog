@@ -29,10 +29,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
@@ -59,36 +57,34 @@ public class PhotoAlbumServiceImpl implements PhotoAlbumService {
     @Override
     @Transactional(readOnly = true)
     public List<PhotoAlbumVO> getPublicAlbums() {
-        LambdaQueryWrapper<PhotoAlbum> wrapper = new LambdaQueryWrapper<>();
-        wrapper.eq(PhotoAlbum::getIsDeleted, 0).orderByAsc(PhotoAlbum::getSortOrder).orderByDesc(PhotoAlbum::getCreateTime);
-        List<PhotoAlbum> albums = albumMapper.selectList(wrapper);
-        Map<Long, List<AlbumPhoto>> photosByAlbum = loadPhotosByAlbum(albums);
-        return albums.stream().map(album -> toAlbumView(album, photosByAlbum.getOrDefault(album.getId(), List.of()), null, false)).collect(Collectors.toList());
+        return albumMapper.selectPublicSummaries().stream()
+                .map(album -> albumView(album, album.getPhotoCount(), album.getCoverPhotoId(), null))
+                .toList();
     }
 
     @Override
     @Transactional(readOnly = true)
     public List<PhotoAlbumVO> getAdminAlbums() {
         LambdaQueryWrapper<PhotoAlbum> wrapper = new LambdaQueryWrapper<>();
-        wrapper.eq(PhotoAlbum::getIsDeleted, 0).orderByAsc(PhotoAlbum::getSortOrder).orderByDesc(PhotoAlbum::getCreateTime);
+        wrapper.eq(PhotoAlbum::getIsDeleted, 0).orderByAsc(PhotoAlbum::getSortOrder)
+                .orderByDesc(PhotoAlbum::getCreateTime).orderByAsc(PhotoAlbum::getId);
         List<PhotoAlbum> albums = albumMapper.selectList(wrapper);
         Map<Long, List<AlbumPhoto>> photosByAlbum = loadPhotosByAlbum(albums);
-        return albums.stream().map(album -> {
-            String token = null;
-            if (isPrivate(album)) {
-                token = UUID.randomUUID().toString().replace("-", "");
-                accessGrants.put(token, album.getId());
-            }
-            return toAlbumView(album, photosByAlbum.getOrDefault(album.getId(), List.of()), token, true);
-        }).collect(Collectors.toList());
+        return albums.stream()
+                .map(album -> adminView(album, photosByAlbum.getOrDefault(album.getId(), List.of())))
+                .toList();
     }
 
     @Override
     @Transactional(readOnly = true)
     public PhotoAlbumVO getPublicAlbum(Long albumId, String accessToken) {
         PhotoAlbum album = requireAlbum(albumId);
-        boolean unlocked = !isPrivate(album) || isGrantValid(accessToken, albumId);
-        return toAlbumView(album, unlocked ? accessToken : null, unlocked);
+        if (isPrivate(album) && !isGrantValid(accessToken, albumId)) {
+            long count = photoMapper.selectCount(new LambdaQueryWrapper<AlbumPhoto>()
+                    .eq(AlbumPhoto::getAlbumId, albumId).eq(AlbumPhoto::getIsDeleted, 0));
+            return albumView(album, count, null, null);
+        }
+        return detailView(album, getPhotos(albumId), isPrivate(album) ? accessToken : null);
     }
 
     @Override
@@ -99,9 +95,7 @@ public class PhotoAlbumServiceImpl implements PhotoAlbumService {
         if (password == null || album.getPasswordHash() == null || !passwordEncoder.matches(password, album.getPasswordHash())) {
             throw new BusinessException(403, "相册密码不正确");
         }
-        String token = UUID.randomUUID().toString().replace("-", "");
-        accessGrants.put(token, albumId);
-        return new AlbumAccessVO(token);
+        return new AlbumAccessVO(issueGrant(albumId));
     }
 
     @Override
@@ -142,7 +136,9 @@ public class PhotoAlbumServiceImpl implements PhotoAlbumService {
     public List<PhotoAlbumVO> uploadPhotos(Long albumId, MultipartFile[] files) {
         PhotoAlbum album = requireAlbum(albumId);
         if (files == null || files.length == 0 || files.length > 30) throw new BusinessException(400, "请选择1-30张图片");
-        List<AlbumPhoto> current = getPhotos(albumId);
+        // 重排从 1 开始，删除又可能留下序号空档；照片总数不能作为下一张的位置。
+        Integer lastOrder = photoMapper.maxSortOrder(albumId);
+        long nextOrder = lastOrder == null ? 0 : lastOrder.longValue() + 1;
         // 整批上传在一个事务里：后面某一张校验失败会让前面已落盘的文件全部变成孤儿
         // （数据库行回滚了，磁盘文件还在）。钩子必须在循环之前注册并持有同一个列表，
         // 中途抛异常时它才知道要清理哪些文件。
@@ -151,6 +147,7 @@ public class PhotoAlbumServiceImpl implements PhotoAlbumService {
         for (MultipartFile file : files) {
             if (file == null || file.isEmpty()) continue;
             if (file.getSize() > MAX_IMAGE_BYTES) throw new BusinessException(400, "单张图片不能超过15MB");
+            if (nextOrder > Integer.MAX_VALUE) throw new BusinessException(400, "照片序号已满，请先重排照片");
             String mimeType = detectImageType(file);
             Path target = storeImage(file, mimeType);
             storedThisBatch.add(target.toString());
@@ -158,19 +155,17 @@ public class PhotoAlbumServiceImpl implements PhotoAlbumService {
             photo.setAlbumId(albumId);
             photo.setFilePath(target.toString());
             photo.setMimeType(mimeType);
-            photo.setSortOrder(current.size());
+            photo.setSortOrder((int) nextOrder++);
             photo.setIsDeleted(0);
             try {
                 photoMapper.insert(photo);
-                current.add(photo);
             } catch (Exception e) {
                 deleteStoredFile(target.toString());
                 throw e;
             }
-            if (album.getCoverPhotoId() == null) album.setCoverPhotoId(photo.getId());
         }
-        albumMapper.updateById(album);
-        return List.of(toAlbumView(album, null, true));
+        // 空封面表示跟随首图。上传只追加照片，不把第一张新图误设为自定义封面。
+        return List.of(adminView(album, getPhotos(albumId)));
     }
 
     @Override
@@ -182,9 +177,7 @@ public class PhotoAlbumServiceImpl implements PhotoAlbumService {
         String storedPath = photo.getFilePath();
         photoMapper.deleteById(photoId);
         if (photoId.equals(album.getCoverPhotoId())) {
-            List<AlbumPhoto> remaining = getPhotos(albumId);
-            album.setCoverPhotoId(remaining.isEmpty() ? null : remaining.get(0).getId());
-            albumMapper.updateById(album);
+            writeCover(albumId, null);
         }
         // 提交后再删文件：换封面失败等后续异常回滚时，照片行与文件保持一致。
         runAfterCommit(() -> deleteStoredFile(storedPath));
@@ -212,20 +205,21 @@ public class PhotoAlbumServiceImpl implements PhotoAlbumService {
         requireAlbum(albumId);
         AlbumPhoto photo = photoMapper.selectById(photoId);
         if (photo == null || !albumId.equals(photo.getAlbumId())) throw new BusinessException(404, "照片不存在");
-        // 封面只是一列引用，用定向 UPDATE：updateById(album) 需要额外的实体往返，且改的是整行
-        albumMapper.update(null, new LambdaUpdateWrapper<PhotoAlbum>()
-                .eq(PhotoAlbum::getId, albumId)
-                .set(PhotoAlbum::getCoverPhotoId, photoId));
+        writeCover(albumId, photoId);
     }
 
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void clearCover(Long albumId) {
         requireAlbum(albumId);
-        // 置空必须走 LambdaUpdateWrapper：全局限定 NOT_NULL，updateById 会把 null 从 SET 里剔除
+        writeCover(albumId, null);
+    }
+
+    private void writeCover(Long albumId, Long photoId) {
+        // 置空必须走 LambdaUpdateWrapper：全局 NOT_NULL 会从 updateById 的 SET 中剔除 null。
         albumMapper.update(null, new LambdaUpdateWrapper<PhotoAlbum>()
                 .eq(PhotoAlbum::getId, albumId)
-                .set(PhotoAlbum::getCoverPhotoId, null));
+                .set(PhotoAlbum::getCoverPhotoId, photoId));
     }
 
     @Override
@@ -248,7 +242,8 @@ public class PhotoAlbumServiceImpl implements PhotoAlbumService {
 
     @Override
     @Transactional(readOnly = true)
-    public AlbumImage getImage(Long photoId, String accessToken) {        AlbumPhoto photo = photoMapper.selectById(photoId);
+    public AlbumImage getImage(Long photoId, String accessToken) {
+        AlbumPhoto photo = photoMapper.selectById(photoId);
         if (photo == null) throw new BusinessException(404, "照片不存在");
         PhotoAlbum album = requireAlbum(photo.getAlbumId());
         if (isPrivate(album) && !isGrantValid(accessToken, album.getId())) throw new BusinessException(403, "请输入相册密码后查看");
@@ -258,31 +253,37 @@ public class PhotoAlbumServiceImpl implements PhotoAlbumService {
         return new AlbumImage(image, photo.getMimeType());
     }
 
-    private PhotoAlbumVO toAlbumView(PhotoAlbum album, String accessToken, boolean includePhotos) {
-        return toAlbumView(album, getPhotos(album.getId()), accessToken, includePhotos);
+    private String issueGrant(Long albumId) {
+        String token = UUID.randomUUID().toString().replace("-", "");
+        accessGrants.put(token, albumId);
+        return token;
     }
 
-    private PhotoAlbumVO toAlbumView(PhotoAlbum album, List<AlbumPhoto> photoList, String accessToken, boolean includePhotos) {
-        boolean privateAlbum = isPrivate(album);
+    private PhotoAlbumVO adminView(PhotoAlbum album, List<AlbumPhoto> photos) {
+        return detailView(album, photos, isPrivate(album) ? issueGrant(album.getId()) : null);
+    }
+
+    private PhotoAlbumVO detailView(PhotoAlbum album, List<AlbumPhoto> photos, String grant) {
+        Long cover = photos.stream().map(AlbumPhoto::getId)
+                .filter(id -> id.equals(album.getCoverPhotoId())).findFirst()
+                .orElse(photos.isEmpty() ? null : photos.get(0).getId());
+        PhotoAlbumVO vo = albumView(album, photos.size(), cover, grant);
+        vo.setPhotos(photos.stream().map(photo -> toPhotoView(photo, grant)).toList());
+        return vo;
+    }
+
+    private PhotoAlbumVO albumView(PhotoAlbum album, long count, Long cover, String grant) {
         PhotoAlbumVO vo = new PhotoAlbumVO();
         vo.setId(album.getId());
         vo.setTitle(album.getTitle());
         vo.setDescription(album.getDescription());
-        vo.setPrivateAlbum(privateAlbum);
-        vo.setLocked(privateAlbum && !includePhotos);
-        vo.setPhotoCount(photoList.size());
+        vo.setPrivateAlbum(isPrivate(album));
+        vo.setLocked(vo.isPrivateAlbum() && grant == null);
+        vo.setPhotoCount(count);
         vo.setSortOrder(album.getSortOrder());
         vo.setCreateTime(album.getCreateTime());
-        if (!privateAlbum || includePhotos) {
-            AlbumPhoto cover = photoList.stream().filter(photo -> photo.getId().equals(album.getCoverPhotoId())).findFirst()
-                    .orElse(photoList.isEmpty() ? null : photoList.get(0));
-            if (cover != null) vo.setCoverUrl(imageUrl(cover.getId(), privateAlbum ? accessToken : null));
-        }
-        if (includePhotos) {
-            vo.setPhotos(photoList.stream().map(photo -> toPhotoView(photo, privateAlbum ? accessToken : null)).collect(Collectors.toList()));
-        } else {
-            vo.setPhotos(List.of());
-        }
+        if (!vo.isLocked() && cover != null) vo.setCoverUrl(imageUrl(cover, grant));
+        vo.setPhotos(List.of());
         return vo;
     }
 
@@ -325,23 +326,18 @@ public class PhotoAlbumServiceImpl implements PhotoAlbumService {
     private List<AlbumPhoto> getPhotos(Long albumId) {
         LambdaQueryWrapper<AlbumPhoto> wrapper = new LambdaQueryWrapper<>();
         wrapper.eq(AlbumPhoto::getAlbumId, albumId).eq(AlbumPhoto::getIsDeleted, 0)
-                .orderByAsc(AlbumPhoto::getSortOrder).orderByAsc(AlbumPhoto::getCreateTime);
+                .orderByAsc(AlbumPhoto::getSortOrder).orderByAsc(AlbumPhoto::getCreateTime).orderByAsc(AlbumPhoto::getId);
         return photoMapper.selectList(wrapper);
     }
 
-    /**
-     * 一次查询把列表页所有相册的照片按 albumId 分组，替代 toAlbumView 每相册一次的
-     * {@link #getPhotos(Long)}（N+1）。查询条件与单相册查询逐项一致（{@code is_deleted=0}
-     * 由 @TableLogic 全局逻辑删除再叠加一次，与旧实现相同），排序键也一致
-     * （sort_order 升序、create_time 升序），组内相对顺序不变，因此 photoCount 与
-     * 「封面 = 命中 coverPhotoId 否则取第一张」的结果与旧实现逐一相同。
-     */
+    /** 管理端需要照片明细，一次批量加载；与详情页的稳定排序保持一致。 */
     private Map<Long, List<AlbumPhoto>> loadPhotosByAlbum(List<PhotoAlbum> albums) {
         if (albums.isEmpty()) return Map.of();
         LambdaQueryWrapper<AlbumPhoto> wrapper = new LambdaQueryWrapper<>();
-        wrapper.in(AlbumPhoto::getAlbumId, albums.stream().map(PhotoAlbum::getId).toList())
+        wrapper.select(AlbumPhoto::getId, AlbumPhoto::getAlbumId, AlbumPhoto::getCaption, AlbumPhoto::getSortOrder)
+                .in(AlbumPhoto::getAlbumId, albums.stream().map(PhotoAlbum::getId).toList())
                 .eq(AlbumPhoto::getIsDeleted, 0)
-                .orderByAsc(AlbumPhoto::getSortOrder).orderByAsc(AlbumPhoto::getCreateTime);
+                .orderByAsc(AlbumPhoto::getSortOrder).orderByAsc(AlbumPhoto::getCreateTime).orderByAsc(AlbumPhoto::getId);
         Map<Long, List<AlbumPhoto>> grouped = new LinkedHashMap<>();
         for (AlbumPhoto photo : photoMapper.selectList(wrapper)) {
             grouped.computeIfAbsent(photo.getAlbumId(), key -> new ArrayList<>()).add(photo);

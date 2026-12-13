@@ -76,7 +76,7 @@
               </svg>
               保存草稿
             </button>
-            <button class="btn btn-secondary btn-sm" @click="showPreview = !showPreview">
+            <button class="btn btn-secondary btn-sm" @click="togglePreview">
               <svg
                 v-if="!showPreview"
                 width="14"
@@ -1151,7 +1151,7 @@
 
 <script setup lang="ts">
 import { ref, reactive, computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
-import { useRoute, useRouter, onBeforeRouteLeave } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { postApi } from '../../api/post'
 import { tagApi } from '../../api/tag'
 import { mediaApi } from '../../api/media'
@@ -1168,7 +1168,11 @@ import { renderMarkdown, isInternalMarkdownHref, looksLikeLinkTarget } from '../
 import type { InlineWritingAction, LinkSuggestionVO } from '../../types/llm'
 import type { PostRevision } from '../../types/post'
 
+// 路由包装器已按文稿分配独立实例。异步操作只绑定本次打开的 ID，不追随新路由。
 const route = useRoute()
+const routePostId = Array.isArray(route.params.id) ? route.params.id[0] : route.params.id
+const routeDraftId = route.query.draft
+let disposed = false
 const router = useRouter()
 const logger = useLogger('PostEdit')
 const { confirm, ConfirmDialog } = useConfirm()
@@ -1182,7 +1186,7 @@ const publishing = ref(false)
 const confirmingPublication = ref(false)
 const tagInput = ref('')
 /** 编辑器里的标签轻量形状：可能只有名字（新建未落库），也可能带 id */
-type TagLike = { id?: number; name: string }
+type TagLike = { id?: number; name: string; unresolved?: boolean }
 const selectedTags = ref<TagLike[]>([])
 const allTags = ref<TagLike[]>([])
 const filteredTags = ref<TagLike[]>([])
@@ -1190,7 +1194,7 @@ const currentDraftId = ref<number | null>(null)
 const contentTextarea = ref<HTMLTextAreaElement | null>(null)
 const imageInput = ref<HTMLInputElement | null>(null)
 const coverInput = ref<HTMLInputElement | null>(null)
-const saveStatus = ref('')
+const recentlySaved = ref(false)
 const uploadingImage = ref(false)
 const uploadProgress = ref(0)
 const isLoading = ref(false)
@@ -1203,7 +1207,8 @@ function postData() {
   return {
     ...form,
     tagIds: selectedTags.value.flatMap((tag) => (tag.id === undefined ? [] : [tag.id])),
-    tagNames: selectedTags.value.map((tag) => tag.name),
+    // 标签缓存落后时的占位文字只用于展示，不能发给服务端当新标签创建。
+    tagNames: selectedTags.value.filter((tag) => !tag.unresolved).map((tag) => tag.name),
     // 只有管理员能改置顶：非管理员带上这个字段会被后端直接拒绝（403），所以按角色省略。
     ...(userStore.isAdmin ? { pinned: pinState.value } : {})
   }
@@ -1212,9 +1217,12 @@ function postData() {
 const savedSnapshot = ref(JSON.stringify(postData()))
 const dirty = computed(() => JSON.stringify(postData()) !== savedSnapshot.value)
 const publishedPostId = ref<number>()
-const editingPostId = computed(() => {
-  const id = Array.isArray(route.params.id) ? route.params.id[0] : route.params.id
-  return id || publishedPostId.value
+const editingPostId = computed(() => routePostId || publishedPostId.value)
+defineExpose({ dirty })
+const saveStatus = computed(() => {
+  if (saving.value) return 'saving'
+  if (!recentlySaved.value) return ''
+  return dirty.value ? 'changed' : 'saved'
 })
 
 // ========== 发布设置（置顶 / 定时发布 / 历史版本） ==========
@@ -1243,11 +1251,47 @@ let saveStatusTimer: ReturnType<typeof setTimeout> | undefined
 
 function acceptSavedSnapshot(snapshot: string) {
   savedSnapshot.value = snapshot
-  saveStatus.value = dirty.value ? 'changed' : 'saved'
+  if (disposed) return
+  recentlySaved.value = true
   clearTimeout(saveStatusTimer)
   saveStatusTimer = setTimeout(() => {
-    saveStatus.value = ''
+    recentlySaved.value = false
   }, 3000)
+}
+
+// 预览会卸载正文输入框。仅在正文未变化时恢复原选区，避免把光标放到已改写的文字上。
+let bookmark:
+  | {
+      content: string
+      start: number
+      end: number
+      direction: HTMLTextAreaElement['selectionDirection']
+      scroll: number
+    }
+  | undefined
+
+async function togglePreview() {
+  if (!showPreview.value) {
+    const ta = contentTextarea.value
+    if (ta)
+      bookmark = {
+        content: form.content,
+        start: ta.selectionStart,
+        end: ta.selectionEnd,
+        direction: ta.selectionDirection,
+        scroll: ta.scrollTop
+      }
+    showPreview.value = true
+    return
+  }
+  showPreview.value = false
+  await nextTick()
+  const ta = contentTextarea.value
+  if (ta && bookmark?.content === form.content) {
+    ta.setSelectionRange(bookmark.start, bookmark.end, bookmark.direction)
+    ta.scrollTop = bookmark.scroll
+  }
+  bookmark = undefined
 }
 
 const renderedContent = computed(() => {
@@ -1376,8 +1420,12 @@ const history = ref([''])
 const historyIndex = ref(0)
 const currentHeading = ref('')
 
-const canUndo = computed(() => historyIndex.value > 0)
-const canRedo = computed(() => historyIndex.value < history.value.length - 1)
+// 两秒合并窗口内的输入也可撤销；有新输入时不能重做旧分支。
+const pendingHistory = computed(() => history.value[historyIndex.value] !== form.content)
+const canUndo = computed(() => pendingHistory.value || historyIndex.value > 0)
+const canRedo = computed(
+  () => !pendingHistory.value && historyIndex.value < history.value.length - 1
+)
 
 function saveHistory() {
   if (history.value[historyIndex.value] === form.content) return
@@ -1403,6 +1451,7 @@ watch(
 
 function undoAction() {
   if (canUndo.value) {
+    saveHistory()
     historyIndex.value--
     form.content = history.value[historyIndex.value] ?? ''
   }
@@ -1882,7 +1931,7 @@ function applyTitle(candidate: string) {
 // ========== 文章数据 ==========
 
 const fetchPost = async () => {
-  const postId = Array.isArray(route.params.id) ? route.params.id[0] : route.params.id
+  const postId = routePostId
   if (!postId) return
   try {
     const res = await postApi.getPostById(postId)
@@ -1917,7 +1966,13 @@ const fetchDraftById = async (draftId: string) => {
       form.content = res.data.content || ''
       form.summary = res.data.summary || ''
       form.category = res.data.category || ''
-      selectedTags.value = res.data.tags || []
+      // 草稿接口只返回 tagIds；兼容旧版完整标签。即使标签池加载失败，也保留可移除的 ID。
+      const tagsById = new Map(allTags.value.map((tag) => [tag.id, tag]))
+      selectedTags.value = res.data.tags?.length
+        ? res.data.tags
+        : (res.data.tagIds ?? []).map(
+            (id) => tagsById.get(id) ?? { id, name: `标签 #${id}`, unresolved: true }
+          )
       form.coverImage = res.data.coverImage || ''
     }
   } catch (err: unknown) {
@@ -1937,7 +1992,7 @@ const saveDraft = async (silent = false) => {
   const payload = postData()
   const snapshot = JSON.stringify(payload)
   saving.value = true
-  saveStatus.value = 'saving'
+  recentlySaved.value = false
   try {
     const data = {
       ...payload,
@@ -1952,7 +2007,6 @@ const saveDraft = async (silent = false) => {
     acceptSavedSnapshot(snapshot)
   } catch (err: unknown) {
     logger.error('save draft error', { error: apiErrorMessage(err, 'unknown') })
-    saveStatus.value = ''
     if (!silent) toast.error(apiErrorMessage(err, '保存草稿失败'))
   } finally {
     saving.value = false
@@ -2014,7 +2068,7 @@ const publishPost = async () => {
       toast.warning('文章已发布；发布期间的新改动仍未保存。')
       return
     }
-    await router.push('/')
+    if (!disposed) await router.push('/')
   } catch (err: unknown) {
     logger.error('publish error', { error: apiErrorMessage(err, 'unknown') })
     toast.error(apiErrorMessage(err, '发布失败'))
@@ -2081,7 +2135,8 @@ const schedulePublish = async () => {
     if (!ok) return
     confirmingPublication.value = false
     publishing.value = true
-    const payload = { ...postData(), scheduledAt: toIsoFromLocal(scheduledAtText.value) }
+    const submitted = postData()
+    const payload = { ...submitted, scheduledAt: toIsoFromLocal(scheduledAtText.value) }
     const postId = editingPostId.value
 
     if (postId) {
@@ -2096,7 +2151,7 @@ const schedulePublish = async () => {
 
     postStatus.value = 3
     currentScheduledAtText.value = formatDate(target, 'YYYY-MM-DD HH:mm')
-    acceptSavedSnapshot(JSON.stringify(postData()))
+    acceptSavedSnapshot(JSON.stringify(submitted))
     if (currentDraftId.value) {
       try {
         await postApi.deleteDraft(currentDraftId.value)
@@ -2214,18 +2269,21 @@ onMounted(async () => {
   window.addEventListener('beforeunload', handleBeforeUnload)
   isLoading.value = true
   await fetchTags()
-  if (route.params.id) {
+  if (disposed) return
+  if (routePostId) {
     await fetchPost()
-  } else if (route.query.draft) {
-    await fetchDraftById(route.query.draft as string)
+  } else if (typeof routeDraftId === 'string' && routeDraftId) {
+    await fetchDraftById(routeDraftId)
   }
+  if (disposed) return
   isLoading.value = false
   history.value = [form.content]
   historyIndex.value = 0
   savedSnapshot.value = JSON.stringify(postData())
 
   // SEO 面板要等 fetchPost 拿到 postId 之后才有 id 可查；编辑草稿的 postId 也可能来自草稿记录。
-  await loadSeo()
+  // SEO 与草稿分开，不能让慢请求在切换文章后复活旧定时器。
+  void loadSeo()
 
   autoSaveTimer = setInterval(() => {
     if (dirty.value) autoSave()
@@ -2233,6 +2291,7 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
+  disposed = true
   window.removeEventListener('beforeunload', handleBeforeUnload)
   if (autoSaveTimer) {
     clearInterval(autoSaveTimer)
@@ -2243,13 +2302,6 @@ onUnmounted(() => {
     historyTimer = undefined
   }
   clearTimeout(saveStatusTimer)
-})
-
-onBeforeRouteLeave((_to, _from) => {
-  if (dirty.value) {
-    const answer = window.confirm('有未保存的更改，确定要离开吗？')
-    if (!answer) return false
-  }
 })
 </script>
 

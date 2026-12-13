@@ -555,6 +555,75 @@ describe('appearance customizations', () => {
     expect(root.style.getPropertyValue('--ap-paragraph-spacing')).toBe('')
   })
 
+  it('keeps existing sites classic and scopes opt-in liquid settings to #selfblog', () => {
+    const store = useSiteStore()
+    store.applySettings({ glassMode: 'on' })
+    expect(store.settings.glassStyle).toBe('classic')
+    expect(root.dataset.apGlass).toBeUndefined()
+    expect(root.dataset.apCorner).toBeUndefined()
+    expect(root.style.getPropertyValue('--ap-glass-highlight')).toBe('')
+    expect(root.style.getPropertyValue('--ap-glass-saturation')).toBe('')
+    expect(root.style.getPropertyValue('--ap-corner-radius')).toBe('')
+
+    store.applySettings({ glassStyle: 'liquid' })
+    expect(root.getAttribute('data-ap-glass')).toBe('liquid')
+    expect(root.style.getPropertyValue('--ap-glass-highlight')).toBe('38%')
+    expect(root.style.getPropertyValue('--ap-glass-saturation')).toBe('135%')
+    expect(document.documentElement.dataset.apGlass).toBeUndefined()
+    expect(localStorage.getItem(APPEARANCE_STORAGE_KEY)).not.toContain('--ap-glass')
+  })
+
+  it('clears liquid hooks without resetting an independent custom corner or the stored values', () => {
+    const store = useSiteStore()
+    store.applySettings({
+      glassStyle: 'liquid',
+      glassHighlight: '0',
+      glassSaturation: '180',
+      radiusScale: 'soft',
+      glassCornerRadius: '40'
+    })
+    expect(root.style.getPropertyValue('--ap-glass-highlight')).toBe('0%')
+    expect(root.style.getPropertyValue('--ap-glass-saturation')).toBe('180%')
+    store.applySettings({ glassMode: 'off' })
+    expect(root.dataset.apGlass).toBeUndefined()
+    expect(root.style.getPropertyValue('--ap-glass-highlight')).toBe('')
+    expect(root.style.getPropertyValue('--ap-glass-saturation')).toBe('')
+    expect(root.dataset.apCorner).toBe('custom')
+    expect(root.style.getPropertyValue('--ap-corner-radius')).toBe('40px')
+
+    store.applySettings({ glassMode: 'on', glassCornerRadius: '6' })
+    expect(root.dataset.apGlass).toBe('liquid')
+    expect(root.style.getPropertyValue('--ap-glass-saturation')).toBe('180%')
+    expect(root.style.getPropertyValue('--ap-corner-radius')).toBe('6px')
+
+    store.applySettings({ glassStyle: 'classic', glassCornerRadius: '0' })
+    expect(root.dataset.apGlass).toBeUndefined()
+    expect(root.style.getPropertyValue('--ap-glass-highlight')).toBe('')
+    expect(root.style.getPropertyValue('--ap-glass-saturation')).toBe('')
+    expect(root.dataset.apCorner).toBeUndefined()
+    expect(root.style.getPropertyValue('--ap-corner-radius')).toBe('')
+    expect(root.dataset.apRadius).toBe('soft')
+  })
+
+  it('ignores malformed numbers instead of interpreting partial values as CSS', () => {
+    const store = useSiteStore()
+    store.applySettings({
+      glassStyle: 'liquid',
+      glassHighlight: '40px',
+      glassSaturation: '181',
+      glassCornerRadius: '16'
+    })
+    expect(root.style.getPropertyValue('--ap-glass-highlight')).toBe('38%')
+    expect(root.style.getPropertyValue('--ap-glass-saturation')).toBe('135%')
+    for (const invalid of ['5', '41', '23px', '7.5', '1e1', '']) {
+      store.applySettings({ glassCornerRadius: invalid })
+      expect(root.dataset.apCorner).toBeUndefined()
+      expect(root.style.getPropertyValue('--ap-corner-radius')).toBe('')
+    }
+    store.applySettings({ glassStyle: 'unknown' })
+    expect(root.dataset.apGlass).toBeUndefined()
+  })
+
   it('maps enum settings onto data attributes and numeric ones onto variables', () => {
     useSiteStore().applySettings({
       fontFamily: 'serif',

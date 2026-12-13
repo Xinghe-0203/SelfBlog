@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.selfblog.mapper.GuestCommentMapper">
+
+    <!-- 回复和删除先锁同一条留言。SQLite 由事务串行化写操作，不支持 FOR UPDATE。 -->
+    <select id="selectForThreadChange" databaseId="sqlite" resultType="com.selfblog.entity.GuestComment">
+        SELECT id, post_id, parent_id, status FROM guest_comment WHERE id = #{id}
+    </select>
+    <select id="selectForThreadChange" resultType="com.selfblog.entity.GuestComment">
+        SELECT id, post_id, parent_id, status FROM guest_comment WHERE id = #{id} FOR UPDATE
+    </select>
+
+    <!-- 去重窗口和默认创建时间使用同一个数据库时钟。 -->
+    <select id="countRecentDuplicates" databaseId="mysql" resultType="long">
+        SELECT COUNT(*) FROM guest_comment
+        WHERE visitor_hash = #{visitorHash} AND content = #{content}
+          AND create_time &gt;= TIMESTAMPADD(MINUTE, -#{minutes}, CURRENT_TIMESTAMP)
+    </select>
+    <select id="countRecentDuplicates" databaseId="sqlite" resultType="long">
+        SELECT COUNT(*) FROM guest_comment
+        WHERE visitor_hash = #{visitorHash} AND content = #{content}
+          AND datetime(create_time) &gt;= datetime('now', 'localtime', '-' || #{minutes} || ' minutes')
+    </select>
+    <select id="countRecentDuplicates" resultType="long">
+        SELECT COUNT(*) FROM guest_comment
+        WHERE visitor_hash = #{visitorHash} AND content = #{content}
+          AND create_time &gt;= DATEADD('MINUTE', -#{minutes}, CURRENT_TIMESTAMP)
+    </select>
+</mapper>

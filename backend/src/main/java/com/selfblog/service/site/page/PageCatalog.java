@@ -24,7 +24,10 @@ public final class PageCatalog {
     private static final int BANNER_OVERLAY_MAX = 80;
     static {
         var definitions = new LinkedHashMap<String, Definition>();
-        definitions.put("home", new Definition("首页", "/", Set.of("eyebrow", "listTitle"), Set.of("hero", "cover", "author", "tags", "archiveLink")));
+        definitions.put("home", new Definition("首页", "/",
+                Set.of("eyebrow", "listTitle", "authorRole", "authorBio", "aboutLabel", "tagsTitle",
+                        "allTagsLabel", "archiveLabel", "empty"),
+                Set.of("hero", "cover", "author", "tags", "archiveLink")));
         definitions.put("about", new Definition("关于", "/about", Set.of(), Set.of("author", "site", "links")));
         definitions.put("archives", new Definition("归档", "/archives", Set.of(), Set.of("category", "count")));
         definitions.put("gallery", new Definition("相册", "/gallery", Set.of(), Set.of("description", "count")));
@@ -61,6 +64,12 @@ public final class PageCatalog {
         if (!"about".equals(id) && builtin(id) && config.body() != null && !config.body().isEmpty()) throw new BusinessException(400, "此页面请使用原内容管理功能编辑正文");
         if (!definition.text().containsAll(config.text().keySet()) || !definition.modules().containsAll(config.modules().keySet())) throw new BusinessException(400, "包含不支持的页面字段或模块");
         config.text().values().forEach(text -> length(text, 300, "页面文字"));
+        if ("home".equals(id)) {
+            // 仅对新加的短标签收窄长度，旧版 eyebrow/listTitle 文档仍按原有上限读写。
+            for (String key : Set.of("authorRole", "aboutLabel", "tagsTitle", "allTagsLabel", "archiveLabel")) {
+                length(config.text().get(key), 14, "首页短标签");
+            }
+        }
         var style = config.style();
         if (style != null) {
             if (style.accent() != null && !style.accent().isEmpty() && !style.accent().matches("#[a-fA-F0-9]{6}")) throw new BusinessException(400, "强调色需为 #RRGGBB");

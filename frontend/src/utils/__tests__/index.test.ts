@@ -2,6 +2,12 @@ import { describe, it, expect } from 'vitest'
 import { formatDate, truncateText, getSafeImageUrl, checkPasswordStrength } from '../index'
 
 describe('formatDate', () => {
+  it('keeps a calendar day local without changing timestamp interpretation', () => {
+    expect(formatDate('2026-01-01')).toBe('2026-01-01 00:00:00')
+    expect(formatDate('2026-01-01T00:00:00Z')).toBe(formatDate(new Date(Date.UTC(2026, 0, 1))))
+    expect(formatDate('not-a-date')).toBe('')
+  })
+
   it('should return empty string for null/undefined', () => {
     expect(formatDate(null)).toBe('')
     expect(formatDate(undefined)).toBe('')

@@ -15,14 +15,12 @@ services:
     image: mysql:8.0
     container_name: selfblog-mysql
     restart: unless-stopped
-    env_file:
-      - .env
+    # 只向数据库传入初始化所需参数；不要把应用的整个 .env 交给 MySQL。
     environment:
-      # 数据库配置（与 .env 文件对应）
-      MYSQL_ROOT_PASSWORD: ${DB_PASSWORD}
+      MYSQL_ROOT_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in backend/.env}
       MYSQL_DATABASE: ${DB_NAME:-campus_blog}
       MYSQL_USER: ${DB_USERNAME:-campus_blog}
-      MYSQL_PASSWORD: ${DB_PASSWORD}
+      MYSQL_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in backend/.env}
     ports:
       - "127.0.0.1:3306:3306"
     volumes:
@@ -33,8 +31,14 @@ services:
     networks:
       - selfblog-network
     healthcheck:
-      # $$ 转义为容器内 shell 的变量展开，密码不会在 compose 解析阶段被替换
-      test: ["CMD", "sh", "-c", "MYSQL_PWD=$${MYSQL_ROOT_PASSWORD} mysqladmin ping -h localhost -u root"]
+      # 初始化临时进程也能回应 socket ping；等正式 TCP 监听、应用账号和目标表都就绪。
+      # $$ 由 Compose 还原为 $，只在容器内展开，密码不进入命令行参数。
+      test:
+        - CMD-SHELL
+        - >-
+          MYSQL_PWD="$${MYSQL_PASSWORD}" mysql --protocol=TCP --host=127.0.0.1
+          --connect-timeout=3 --user="$${MYSQL_USER}" --database="$${MYSQL_DATABASE}"
+          --execute='SELECT id FROM blog_post LIMIT 0'
       interval: 10s
       timeout: 5s
       retries: 5
@@ -83,14 +87,13 @@ services:
       DB_PORT: 3306
       DB_NAME: ${DB_NAME:-campus_blog}
       DB_USERNAME: ${DB_USERNAME:-campus_blog}
-      DB_PASSWORD: ${DB_PASSWORD}
+      DB_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in backend/.env}
       # JWT 配置
       JWT_SECRET: ${JWT_SECRET:-}
       JWT_EXPIRATION: ${JWT_EXPIRATION:-86400000}
       JWT_REFRESH_EXPIRATION: ${JWT_REFRESH_EXPIRATION:-604800000}
       # 服务配置
-      # 【契约】监听端口必须与 Dockerfile HEALTHCHECK / ports 映射一致；
-      # 健康检查用 $${SERVER_PORT:-8825} 读取同一个值，改这里不用改探针。
+      # 修改容器监听端口时同步修改 ports 右侧；镜像探针自动跟随。
       SERVER_PORT: 8825
       # 站点对外地址（RSS/Atom/sitemap/canonical 的绝对链接）。
       # 未设置时按请求 Host 推导；放在反向代理后请显式设置。
@@ -109,14 +112,7 @@ services:
       - app_gallery_media:/app/gallery-media
     networks:
       - selfblog-network
-    healthcheck:
-      # curl 已由运行镜像安装，健康检查与镜像内容一致。
-      # $$ 转义为容器内 shell 的变量展开：探针端口跟随 SERVER_PORT，不再硬编码。
-      test: ["CMD-SHELL", "curl -f http://localhost:$${SERVER_PORT:-8825}/actuator/health || exit 1"]
-      interval: 10s
-      timeout: 5s
-      retries: 3
-      start_period: 60s
+    # 沿用镜像 HEALTHCHECK，探针和默认超时只维护一份。
     deploy:
       resources:
         limits:

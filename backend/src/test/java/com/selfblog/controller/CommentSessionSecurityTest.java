@@ -129,6 +129,33 @@ class CommentSessionSecurityTest {
     }
 
     @Test
+    void refreshReplacesOneDeviceAndLogoutRetiresItsPair() throws Exception {
+        UserLoginResponse first = login(OLD_PASSWORD);
+        UserLoginResponse other = login(OLD_PASSWORD);
+        String payload = mvc.perform(post("/api/user/refresh")
+                        .header("Authorization", "Bearer " + first.getRefreshToken()))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        JsonNode next = json.readTree(payload).path("data");
+        String access = next.path("token").asText();
+        String refresh = next.path("refreshToken").asText();
+        mvc.perform(get("/api/user/devices").header("Authorization", "Bearer " + access))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data").value(2));
+        assertTrue(jwt.isTokenRevoked(first.getToken()));
+        assertTrue(jwt.isTokenRevoked(first.getRefreshToken()));
+        mvc.perform(post("/api/user/logout-other-devices").header("Authorization", "Bearer " + access))
+                .andExpect(status().isOk());
+        assertTrue(jwt.isTokenRevoked(other.getToken()));
+        assertTrue(jwt.isTokenRevoked(other.getRefreshToken()));
+        assertFalse(jwt.isTokenRevoked(access));
+        assertFalse(jwt.isTokenRevoked(refresh));
+        mvc.perform(post("/api/user/logout").header("Authorization", "Bearer " + access))
+                .andExpect(status().isOk());
+        assertEquals(0, jwt.getUserDeviceCount(author.getId()));
+        assertTrue(jwt.isTokenRevoked(access));
+        assertTrue(jwt.isTokenRevoked(refresh));
+    }
+
+    @Test
     void refreshedTokensAlsoLoseValidityAfterPasswordChange() throws Exception {
         UserLoginResponse original = login(OLD_PASSWORD);
         String payload = mvc.perform(post("/api/user/refresh")

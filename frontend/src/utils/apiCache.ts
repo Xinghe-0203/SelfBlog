@@ -56,14 +56,16 @@ export async function cachedGet<T>(
   const pending = inflight.get(key)
   if (pending) return pending as Promise<T>
 
-  const request = fetcher()
+  const request: Promise<T> = fetcher()
     .then((value) => {
+      // 写操作可能已经失效了本次请求。旧调用方仍收到其结果，但不能覆盖新缓存。
+      if (inflight.get(key) !== request) return value
       store.set(key, { value, expiresAt: Date.now() + ttlMs })
       if (store.size > 64) sweep(Date.now())
       return value
     })
     .finally(() => {
-      inflight.delete(key)
+      if (inflight.get(key) === request) inflight.delete(key)
     })
 
   inflight.set(key, request)
@@ -77,13 +79,16 @@ export async function cachedGet<T>(
  * 前缀匹配而不是全量清空：清全量也能工作，但会把「归档」这种几乎不变的数据
  * 一起丢掉，白白多打一次请求。
  */
-export function invalidateApiCache(prefix: string): void {
-  for (const key of store.keys()) {
-    if (key.startsWith(prefix)) store.delete(key)
+export function invalidateApiCache(...prefixes: string[]): void {
+  for (const cache of [store, inflight]) {
+    for (const key of cache.keys()) {
+      if (prefixes.some((prefix) => key.startsWith(prefix))) cache.delete(key)
+    }
   }
 }
 
 /** 清空全部缓存（退出登录、切换站点等极端场景）。 */
 export function clearApiCache(): void {
   store.clear()
+  inflight.clear()
 }

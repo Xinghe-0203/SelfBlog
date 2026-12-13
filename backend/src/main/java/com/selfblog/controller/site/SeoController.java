@@ -1,7 +1,6 @@
 package com.selfblog.controller.site;
 
-import com.selfblog.common.exception.BusinessException;
-import com.selfblog.config.cache.CaffeineCacheConfig;
+import com.selfblog.config.cache.FeedDocumentCache;
 import com.selfblog.entity.BlogPost;
 import com.selfblog.service.post.PostQueryService;
 import com.selfblog.service.site.SiteSettingsService;
@@ -9,7 +8,6 @@ import com.selfblog.service.site.seo.SafeMarkdown;
 import com.selfblog.service.site.seo.SiteOrigin;
 import com.selfblog.service.site.seo.SitemapService;
 import jakarta.servlet.http.HttpServletRequest;
-import org.springframework.cache.annotation.Cacheable;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Controller;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -23,6 +21,8 @@ import java.time.temporal.ChronoUnit;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.stream.Stream;
 
 /**
  * 站点订阅源与发现文档。
@@ -33,17 +33,12 @@ import java.util.Map;
  * <p>对外地址统一走 {@link SiteOrigin}：显式配置 SITE_BASE_URL 后不再受伪造 Host /
  * 转发头影响。sitemap 委托给分片服务，订阅源保留各自最近 100 篇的上限。
  *
- * <p>订阅源是全文输出：每篇文章用与阅读页完全相同的数据路径（getPublishedPostDetail）
- * 和渲染入口（{@link SafeMarkdown#render}）生成 HTML——RSS 放进 {@code content:encoded}
- * 的 CDATA，Atom 放进 {@code content type="html"} 的转义文本。整段订阅正文按「站点源 + 格式」
- * 缓存在 {@link CaffeineCacheConfig#FEED_CACHE}（5 分钟 TTL，文章写路径全部失效），
- * 因为一次重建意味着百篇详情查询加百次渲染。
+ * <p>全文订阅源一次查询已发布的正文和元数据，不逐篇加载作者或标签。
+ * 正文与阅读页共用 {@link SafeMarkdown#render}，结果按「站点源 + 格式」
+ * 缓存在 {@link FeedDocumentCache}，文章或站点设置变化后失效。
  */
 @Controller
 public class SeoController {
-
-    /** 已发布状态。见 CLAUDE.md：用户文章与动态发布即 status=1，无待审流程。 */
-    private static final int STATUS_PUBLISHED = 1;
 
     /** 订阅源最多收录的文章数（站点地图不受此限制）。 */
     private static final int FEED_ITEMS = 100;
@@ -57,17 +52,20 @@ public class SeoController {
     private final SitemapService sitemaps;
     private final SiteOrigin origin;
     private final SafeMarkdown markdown;
+    private final FeedDocumentCache feeds;
 
     public SeoController(PostQueryService postQueryService,
                          SiteSettingsService siteSettingsService,
                          SitemapService sitemaps,
                          SiteOrigin origin,
-                         SafeMarkdown markdown) {
+                         SafeMarkdown markdown,
+                         FeedDocumentCache feeds) {
         this.postQueryService = postQueryService;
         this.siteSettingsService = siteSettingsService;
         this.sitemaps = sitemaps;
         this.origin = origin;
         this.markdown = markdown;
+        this.feeds = feeds;
     }
 
     // ------------------------------------------------------------------
@@ -76,13 +74,15 @@ public class SeoController {
 
     @GetMapping(value = "/feed.xml", produces = "application/rss+xml;charset=UTF-8")
     @ResponseBody
-    @Cacheable(value = CaffeineCacheConfig.FEED_CACHE, key = "@siteOrigin.resolve(#request) + ':rss'")
     public String rss(HttpServletRequest request) {
-        String base = origin.resolve(request);
+        return feeds.render(origin.resolve(request), "rss", this::renderRss);
+    }
+
+    private String renderRss(String base) {
         Map<String, String> settings = siteSettingsService.getPublicSettings();
         String title = setting(settings, "siteTitle", "个人博客");
         String description = setting(settings, "siteDescription", "");
-        List<BlogPost> posts = feedPosts();
+        List<BlogPost> posts = postQueryService.getRecentPublishedForFeed(FEED_ITEMS);
 
         StringBuilder sb = new StringBuilder(4096);
         sb.append("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
@@ -94,14 +94,14 @@ public class SeoController {
         sb.append("    <description>").append(escape(description)).append("</description>\n");
         sb.append("    <language>zh-CN</language>\n");
         sb.append("    <atom:link href=\"").append(escape(base)).append("/feed.xml\" rel=\"self\" type=\"application/rss+xml\"/>\n");
-        if (!posts.isEmpty() && posts.get(0).getCreateTime() != null) {
+        LocalDateTime updated = latestChange(posts);
+        if (updated != null) {
             sb.append("    <lastBuildDate>")
-              .append(RSS_DATE.format(posts.get(0).getCreateTime().atZone(ZoneId.systemDefault())))
+              .append(RSS_DATE.format(updated.atZone(ZoneId.systemDefault())))
               .append("</lastBuildDate>\n");
         }
         for (BlogPost post : posts) {
-            String bodyHtml = renderedBody(post.getId());
-            if (bodyHtml == null) continue;
+            String bodyHtml = markdown.render(post.getContent());
             String url = base + "/post/" + post.getId();
             sb.append("    <item>\n");
             sb.append("      <title>").append(escape(post.getTitle())).append("</title>\n");
@@ -131,17 +131,18 @@ public class SeoController {
 
     @GetMapping(value = "/atom.xml", produces = "application/atom+xml;charset=UTF-8")
     @ResponseBody
-    @Cacheable(value = CaffeineCacheConfig.FEED_CACHE, key = "@siteOrigin.resolve(#request) + ':atom'")
     public String atom(HttpServletRequest request) {
-        String base = origin.resolve(request);
+        return feeds.render(origin.resolve(request), "atom", this::renderAtom);
+    }
+
+    private String renderAtom(String base) {
         Map<String, String> settings = siteSettingsService.getPublicSettings();
         String title = setting(settings, "siteTitle", "个人博客");
         String author = setting(settings, "authorName", "");
-        List<BlogPost> posts = feedPosts();
+        List<BlogPost> posts = postQueryService.getRecentPublishedForFeed(FEED_ITEMS);
 
-        LocalDateTime updated = posts.isEmpty() || posts.get(0).getCreateTime() == null
-                ? LocalDateTime.now()
-                : posts.get(0).getCreateTime();
+        LocalDateTime updated = latestChange(posts);
+        if (updated == null) updated = LocalDateTime.now();
 
         StringBuilder sb = new StringBuilder(4096);
         sb.append("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
@@ -155,8 +156,7 @@ public class SeoController {
             sb.append("  <author><name>").append(escape(author)).append("</name></author>\n");
         }
         for (BlogPost post : posts) {
-            String bodyHtml = renderedBody(post.getId());
-            if (bodyHtml == null) continue;
+            String bodyHtml = markdown.render(post.getContent());
             String url = base + "/post/" + post.getId();
             sb.append("  <entry>\n");
             sb.append("    <title>").append(escape(post.getTitle())).append("</title>\n");
@@ -195,14 +195,16 @@ public class SeoController {
      */
     @GetMapping(value = "/feed.json", produces = "application/feed+json;charset=UTF-8")
     @ResponseBody
-    @Cacheable(value = CaffeineCacheConfig.FEED_CACHE, key = "@siteOrigin.resolve(#request) + ':json'")
     public String jsonFeed(HttpServletRequest request) {
-        String base = origin.resolve(request);
+        return feeds.render(origin.resolve(request), "json", this::renderJson);
+    }
+
+    private String renderJson(String base) {
         Map<String, String> settings = siteSettingsService.getPublicSettings();
         String title = setting(settings, "siteTitle", "个人博客");
         String description = setting(settings, "siteDescription", "");
         String author = setting(settings, "authorName", "");
-        List<BlogPost> posts = feedPosts();
+        List<BlogPost> posts = postQueryService.getRecentPublishedForFeed(FEED_ITEMS);
 
         cn.hutool.json.JSONObject feed = cn.hutool.json.JSONUtil.createObj()
                 .set("version", "https://jsonfeed.org/version/1.1")
@@ -217,8 +219,7 @@ public class SeoController {
 
         cn.hutool.json.JSONArray items = cn.hutool.json.JSONUtil.createArray();
         for (BlogPost post : posts) {
-            String bodyHtml = renderedBody(post.getId());
-            if (bodyHtml == null) continue;
+            String bodyHtml = markdown.render(post.getContent());
             String url = base + "/post/" + post.getId();
             cn.hutool.json.JSONObject item = cn.hutool.json.JSONUtil.createObj()
                     .set("id", url)
@@ -304,39 +305,15 @@ public class SeoController {
     // helpers
     // ------------------------------------------------------------------
 
-    /**
-     * 订阅源用的已发布文章：只取元数据（不加载正文），按发布时间倒序，上限 100。
-     * 与站点地图不同，这里保留订阅器习惯的“最近文章”语义。
-     */
-    private List<BlogPost> feedPosts() {
-        return postQueryService.getPublishedMetadata(1, FEED_ITEMS).getRecords().stream()
-                .sorted(Comparator.comparing(BlogPost::getCreateTime, Comparator.nullsLast(Comparator.reverseOrder()))
-                        .thenComparing(BlogPost::getId, Comparator.reverseOrder()))
-                .toList();
+    /** 编辑较早发布的文章也会改变订阅源，但不改变订阅条目的发布时间排序。 */
+    private static LocalDateTime latestChange(List<BlogPost> posts) {
+        return posts.stream().flatMap(post -> Stream.of(post.getCreateTime(), post.getUpdateTime()))
+                .filter(Objects::nonNull).max(Comparator.naturalOrder()).orElse(null);
     }
 
     private static String setting(Map<String, String> settings, String key, String fallback) {
         String value = settings.get(key);
         return value == null || value.isBlank() ? fallback : value;
-    }
-
-    /**
-     * 渲染某篇已发布文章的正文 HTML：与阅读页完全同一条公开数据路径
-     * ({@link PostQueryService#getPublishedPostDetail}，草稿/已删除不可见、不碰计数)
-     * 加同一个 {@link SafeMarkdown#render} 入口，保证订阅器看到的内容与浏览器渲染一致。
-     *
-     * <p>文章在元数据列表与详情读取之间被下线/删除时（并发窗口）返回 {@code null}，
-     * 该条目整体跳过，绝不能让订阅源因此失败。</p>
-     */
-    private String renderedBody(Long postId) {
-        try {
-            return markdown.render(postQueryService.getPublishedPostDetail(postId).getContent());
-        } catch (BusinessException e) {
-            if (e.getCode() == 404) {
-                return null;
-            }
-            throw e;
-        }
     }
 
     /**

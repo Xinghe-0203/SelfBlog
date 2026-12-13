@@ -81,7 +81,7 @@ class AiProofreadServiceTest {
     private void insertPost(long id, String title, String content) {
         jdbc.update("INSERT INTO blog_post (id, user_id, title, summary, content, category, status, "
                         + "create_time, update_time, is_deleted) VALUES (?, 1, ?, ?, ?, ?, 1, "
-                        + "TIMESTAMP '2026-10-12 08:00:00', TIMESTAMP '2026-10-12 08:00:00', 0)",
+                        + "'2026-10-12 08:00:00', '2026-10-12 08:00:00', 0)",
                 id, title, "摘要", content, "后端");
     }
 

@@ -98,8 +98,8 @@ class AiHealthReportServiceTest {
     private void insertPost(long id, String title, int status) {
         jdbc.update("INSERT INTO blog_post (id, user_id, title, summary, content, category, status, "
                         + "create_time, update_time, is_deleted) VALUES (?, 1, ?, ?, ?, ?, ?, "
-                        + "TIMESTAMP '2026-10-0" + (id % 10) + " 10:00:00', "
-                        + "TIMESTAMP '2026-10-0" + (id % 10) + " 10:00:00', 0)",
+                        + "'2026-10-0" + (id % 10) + " 10:00:00', "
+                        + "'2026-10-0" + (id % 10) + " 10:00:00', 0)",
                 id, title, "这是" + title + "的摘要", BODY_MARKER + "，正文内容比较长", "技术", status);
     }
 

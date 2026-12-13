@@ -2,6 +2,7 @@ package com.selfblog.service.impl;
 
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.selfblog.common.exception.BusinessException;
+import com.selfblog.config.cache.CaffeineCacheConfig;
 import com.selfblog.entity.BlogNotification;
 import com.selfblog.entity.SysUser;
 import com.selfblog.mapper.BlogNotificationMapper;
@@ -14,6 +15,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.cache.CacheManager;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.test.context.ActiveProfiles;
@@ -40,11 +42,18 @@ class NotificationServiceImplTest {
     @Autowired
     private SysUserMapper sysUserMapper;
 
+    @Autowired
+    private CacheManager cacheManager;
+
     private SysUser testUser;
     private SysUser senderUser;
 
     @BeforeEach
     void setUp() {
+        // SQLite 回滚时也会回滚自增序号，下一条用例可能复用同一个测试用户 ID。
+        // 夹具会直接写 mapper（没有服务侧的缓存失效），因此先清除上一条用例的通知快照。
+        cacheManager.getCache(CaffeineCacheConfig.NOTIFICATION_LIST_CACHE).clear();
+        cacheManager.getCache(CaffeineCacheConfig.USER_CACHE).clear();
         blogNotificationMapper.delete(null);
         sysUserMapper.delete(null);
         SecurityContextHolder.clearContext();

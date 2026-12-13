@@ -4,33 +4,23 @@ Entrypoint for agents. Two independent projects: `backend/` (Spring Boot 3.3 + M
 
 ## Read the detailed notes first
 
+Start with [CONTRIBUTING.md](CONTRIBUTING.md) for current commands and validation; [docs/README.md](docs/README.md) indexes other guides.
+
 - Touching `backend/` → read **`docs/agents/backend.md`**: verified Maven Wrapper commands, H2/MySQL/SQLite schema rules, change boundaries, reader HTML/discovery/JSON-LD rules, post-publishing and unique-constraint fixes.
 - Touching `frontend/` → read **`docs/agents/frontend.md`**: provisioned-Node setup, all gates, jsdom/`?raw` testing traps, dark-mode and GFM contracts.
 - Preserve the rules in root `CLAUDE.md` and `frontend/CLAUDE.md`: before backend edits, read the complete related Controller → Service → Mapper → Entity chain; update affected README files and `CHANGELOG.md` for code changes. Their version/setup details can be stale; use manifests and configuration as authority.
 
 ## Fast path
 
-```powershell
-# Backend tests (repository Maven Wrapper; quote the -D args in PowerShell)
-$env:JAVA_HOME = 'C:\Program Files\Java\jdk-21'
-backend\mvnw.cmd test "-Dskip.npm=true" "-Dskip.installnodenpm=true"
-
-# Frontend gates (prefix the Node provided by the backend build to satisfy engine-strict)
-$env:PATH = 'C:\…\SelfBlog\backend\target\frontend\node;' + $env:PATH
-cd frontend
-npm run lint:check; npm run format:check; npm run type-check; npm run test:run; npm run test:deployment; npm run build
-```
-
-- **Always pass `-Dskip.npm=true -Dskip.installnodenpm=true` on backend runs.** Otherwise `frontend-maven-plugin` runs `npm ci` + `npm run build` in `../frontend` first, and a plain `mvn test` mutates frontend build output. Never run it while frontend files are mid-edit.
-- Never leave the suites below baseline: backend **1606 tests / 0 failures**, frontend **65 files / 680 tests** plus `lint:check`, `format:check`, `type-check`, `test:deployment` (29/29) and `build` green (2026-12-12).
+Run the backend runner at the repository root with JDK 21 and Python 3.9+, using `scripts/test_backend.py h2` or `sqlite`. Use the isolated MySQL configuration from CI, never a production database. Run frontend checks inside `frontend/` with a Node version from `package.json`. For focused Maven tests, pass `-Dskip.frontend=true` to skip rebuilding frontend assets.
 
 ## CI (`.github/workflows/ci.yml`)
 
-Four jobs, all real executions — keep them green:
+Keep every check green; backend checks share the repository test runner:
 
-- `backend`: full suite on H2 (Temurin 21, `./mvnw`, the two skip flags).
+- `backend`: full suites on H2 and isolated SQLite files (Temurin 21).
 - `frontend`: `npm ci` (Node 24.15.0) + lint/format/type/test/deployment/build.
-- `mysql`: initializes real MySQL 8 from `backend/schema-fresh-install.sql`, then runs the full suite against it (`DB_TYPE=mysql`, `SPRING_SQL_INIT_MODE=never`). This is the only verified real-MySQL run available to this repo — the local machine has no MySQL/Docker daemon.
+- `mysql`: initializes real MySQL 8 from `backend/schema-fresh-install.sql`, then runs the full suite through the local-only test runner. Never point that runner at an application database.
 - `docker`: builds `backend/Dockerfile` with the repository-root context, starts the container on SQLite, waits for `/actuator/health`, and greps the server-rendered home HTML for `seo-reading`.
 
 ## Project-wide records

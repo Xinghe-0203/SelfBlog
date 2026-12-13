@@ -182,6 +182,32 @@ describe('page draft editor', () => {
     expect(wrapper.get<HTMLInputElement>('[data-override="title"]').element.checked).toBe(false)
     expect(wrapper.find('[data-action="delete"]').exists()).toBe(false)
   })
+  it('edits only home copy and publishes the explicitly saved revision', async () => {
+    const original = { text: { eyebrow: '旧标题', authorRole: '主理人' } }
+    vi.mocked(pageApi.getEditor).mockResolvedValue(response(document(original, 4, 'home')))
+    vi.mocked(pageApi.saveDraft).mockImplementationOnce(async (id, revision, config) =>
+      response(document(config, revision + 1, id))
+    )
+    const { wrapper } = await setup('home')
+    expect(wrapper.get<HTMLInputElement>('#page-authorRole').element.maxLength).toBe(14)
+    await wrapper.get('[data-override="authorRole"]').setValue(false)
+    await wrapper.get('[data-override="authorBio"]').setValue(true)
+    await wrapper.get('[data-override="archiveLabel"]').setValue(true)
+    await wrapper.get('#page-archiveLabel').setValue('旧日手记')
+    await wrapper.get('[data-action="save"]').trigger('click')
+    await flushPromises()
+    expect(pageApi.saveDraft).toHaveBeenCalledWith(
+      'home',
+      4,
+      { text: { eyebrow: '旧标题', authorBio: '', archiveLabel: '旧日手记' } },
+      null
+    )
+    expect(pageApi.publish).not.toHaveBeenCalled()
+    await wrapper.get('[data-action="publish"]').trigger('click')
+    await flushPromises()
+    expect(pageApi.publish).toHaveBeenCalledWith('home', 5)
+    expect(pageApi.getManifest).toHaveBeenCalledOnce()
+  })
   it('offers the banner controls on pages that support a banner background', async () => {
     const { wrapper } = await setup()
     expect(wrapper.find('[data-banner-fields]').exists()).toBe(true)

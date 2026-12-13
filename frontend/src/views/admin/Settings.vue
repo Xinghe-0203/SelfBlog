@@ -5,7 +5,12 @@
         <h1>网站设置</h1>
         <p>管理公开资料、阅读体验、安全入口和互动能力。</p>
       </div>
-      <button class="save-button btn btn-primary" type="button" :disabled="saving" @click="save">
+      <button
+        class="save-button btn btn-primary"
+        type="button"
+        :disabled="!loaded || saving"
+        @click="save"
+      >
         {{ saving ? '正在保存…' : '保存设置' }}
       </button>
     </header>
@@ -29,7 +34,7 @@
       </button>
     </nav>
 
-    <form class="settings-grid" @submit.prevent="save">
+    <form class="settings-grid" :inert="!loaded || changingPath" @submit.prevent="save">
       <!-- 站点资料 -->
       <div v-show="activeTab === 'profile'" class="tab-panels" data-tab-panel="profile">
         <section class="settings-panel settings-panel--wide" data-panel="profile">
@@ -212,6 +217,15 @@
           >
           <p v-if="!glassEnabled" class="panel-hint">关闭后卡片为完全不透明的实色。</p>
         </section>
+
+        <GlassStudio
+          class="settings-panel settings-panel--wide"
+          :draft="form"
+          :opacity="surfaceOpacity"
+          :blur="surfaceBlur"
+          :background="previewStyle"
+          @update="Object.assign(form, $event)"
+        />
 
         <section class="settings-panel settings-panel--wide bg-panel" data-panel="background">
           <div class="panel-heading">
@@ -693,7 +707,7 @@
 
       <div class="form-footer">
         <p>四个分组的改动会一起保存；更改后台路径后将自动跳转到新地址。</p>
-        <button class="save-button btn btn-primary" type="submit" :disabled="saving">
+        <button class="save-button btn btn-primary" type="submit" :disabled="!loaded || saving">
           {{ saving ? '正在保存…' : '保存所有设置' }}
         </button>
       </div>
@@ -702,7 +716,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { useSiteStore, type SiteSettings } from '@/stores/site'
 import { siteApi } from '@/api/site'
 import {
@@ -712,20 +726,23 @@ import {
   type ThemePreset
 } from '@/constants/themePresets'
 import SiteAssetField from '@/components/admin/SiteAssetField.vue'
+import GlassStudio from '@/components/admin/GlassStudio.vue'
 
 const siteStore = useSiteStore()
 
-/**
- * 站点设置表单：在站点设置键之外带上「玻璃感」开关。
- *
- * <p>`glassMode` 由后端与 store 登记；这里用本地加宽的类型承接，
- * 免得表单要等 store 改动才能写。</p>
- */
-type SettingsForm = SiteSettings & { glassMode?: string }
-
-const form = reactive<SettingsForm>({ ...siteStore.settings, glassMode: 'on' })
+const form = reactive<SiteSettings>({ ...siteStore.settings })
+const loaded = ref(false)
 const saving = ref(false)
-const saved = ref(false)
+const changingPath = ref(false)
+const lastSaved = ref<SiteSettings>()
+const keys = Object.keys(form) as Array<keyof SiteSettings>
+const saved = computed(
+  () => !!lastSaved.value && keys.every((key) => form[key] === lastSaved.value?.[key])
+)
+let disposed = false
+onBeforeUnmount(() => {
+  disposed = true
+})
 const error = ref('')
 
 /**
@@ -906,6 +923,9 @@ const previewStyle = computed<Record<string, string>>(() => {
 
 /** 预览里那张小卡片：用语义 token 混入透明度，深浅主题都跟着走。 */
 const previewCardStyle = computed<Record<string, string>>(() => {
+  if (!glassEnabled.value) {
+    return { backgroundColor: 'var(--surface-primary)', backdropFilter: 'none' }
+  }
   const blur = surfaceBlur.value
   return {
     backgroundColor: `color-mix(in srgb, var(--surface-primary) ${surfaceOpacity.value}%, transparent)`,
@@ -934,28 +954,36 @@ function normalizeGlassMode(value: string | undefined): 'on' | 'off' {
 async function load() {
   try {
     const response = await siteApi.getSettings()
-    if (response.data) {
-      Object.assign(form, response.data)
-      form.glassMode = normalizeGlassMode(form.glassMode)
-    }
+    if (!response.data?.adminPath || !response.data.siteTitle) throw new Error('设置不完整')
+    Object.assign(form, response.data)
+    form.glassMode = normalizeGlassMode(form.glassMode)
+    loaded.value = true
   } catch {
     error.value = '设置暂时无法加载，请刷新后重试。'
   }
 }
 
 async function save() {
+  if (!loaded.value || saving.value) return
   saving.value = true
-  saved.value = false
+  lastSaved.value = undefined
   error.value = ''
   const previousAdminPath = siteStore.adminPath
+  const submitted = { ...form }
+  // 修改入口会立即跳转，此时暂时锁定表单，避免跳转丢失后续输入。
+  changingPath.value = submitted.adminPath !== previousAdminPath
   try {
-    const response = await siteApi.updateSettings({ ...form })
-    if (response.data) {
-      Object.assign(form, response.data)
-      form.glassMode = normalizeGlassMode(form.glassMode)
-      siteStore.applySettings(response.data)
+    const response = await siteApi.updateSettings(submitted)
+    if (disposed) return
+    if (!response.data) throw new Error('未收到保存结果')
+    const persisted = { ...submitted, ...response.data }
+    persisted.glassMode = normalizeGlassMode(persisted.glassMode)
+    // 返回值只回填请求发出后没有继续编辑的字段。
+    for (const key of keys) {
+      if (form[key] === submitted[key]) form[key] = persisted[key]
     }
-    saved.value = true
+    lastSaved.value = persisted
+    siteStore.applySettings(response.data)
     if (previousAdminPath !== siteStore.adminPath) {
       window.location.assign(`${siteStore.adminRoot}/settings`)
     }
@@ -964,6 +992,7 @@ async function save() {
       (err as Error & { userMessage?: string }).userMessage || '保存失败，请检查填写内容后重试。'
   } finally {
     saving.value = false
+    changingPath.value = false
   }
 }
 

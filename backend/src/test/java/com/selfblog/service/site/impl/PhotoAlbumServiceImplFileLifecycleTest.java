@@ -1,5 +1,7 @@
 package com.selfblog.service.site.impl;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.selfblog.common.exception.BusinessException;
 import com.selfblog.service.site.PhotoAlbumService;
 import org.junit.jupiter.api.AfterEach;
@@ -7,12 +9,14 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -34,6 +38,11 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
  * 回归：相册的磁盘文件与数据库事务保持一致。
@@ -52,6 +61,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * 刻意不加 {@code @Transactional}：测试事务会把 {@code afterCommit} 全部吞掉。</p>
  */
 @SpringBootTest
+@AutoConfigureMockMvc
 @ActiveProfiles("test")
 @DisplayName("相册文件与数据库事务的一致性")
 class PhotoAlbumServiceImplFileLifecycleTest {
@@ -68,6 +78,10 @@ class PhotoAlbumServiceImplFileLifecycleTest {
         registry.add("upload.gallery-path", () -> GALLERY_DIR_NAME);
     }
 
+    @Autowired
+    MockMvc mvc;
+    @Autowired
+    ObjectMapper json;
     @Autowired
     PhotoAlbumService albumService;
     @Autowired
@@ -227,6 +241,80 @@ class PhotoAlbumServiceImplFileLifecycleTest {
         assertEquals(400, assertThrows(BusinessException.class,
                 () -> albumService.reorderPhotos(ALBUM_ID, List.of(third, PHOTO_ID, second, 999999L))).getCode(),
                 "多项必须拒绝");
+    }
+
+    @Test
+    @DisplayName("清除封面后再上传：沿用第一张，且在有空档的已有顺序之后追加")
+    void uploadAppendsWithoutChangingAutomaticCover() throws Exception {
+        long second = seedPhotoRow(881230L, 9);
+        albumService.clearCover(ALBUM_ID);
+        var response = mvc.perform(multipart("/admin/albums/{id}/photos", ALBUM_ID)
+                        .file(new MockMultipartFile("files", "new.png", "image/png", pngBytes()))
+                        .with(user("editor").roles("admin")))
+                .andExpect(status().isOk()).andReturn().getResponse();
+        JsonNode album = json.readTree(response.getContentAsByteArray()).path("data").get(0);
+        assertEquals(second, album.path("photos").get(1).path("id").asLong());
+        assertEquals(10, album.path("photos").get(2).path("sortOrder").asInt());
+        assertEquals("/api/gallery/photos/" + PHOTO_ID + "/image", album.path("coverUrl").asText());
+        assertNull(jdbc.queryForObject("SELECT cover_photo_id FROM photo_album WHERE id = ?", Long.class, ALBUM_ID));
+    }
+
+    @Test
+    @DisplayName("删除最后一张照片，数据库不能保留已删除封面的引用")
+    void lastPhotoDeletionClearsStoredCover() {
+        albumService.deletePhoto(ALBUM_ID, PHOTO_ID);
+        assertNull(jdbc.queryForObject("SELECT cover_photo_id FROM photo_album WHERE id = ?", Long.class, ALBUM_ID));
+    }
+
+    @Test
+    @DisplayName("密码相册仅管理端上传结果提供可用图片，访客列表及详情均只返回计数")
+    void privateAlbumKeepsPublicResponsesLockedAndAdminUploadUsable() throws Exception {
+        jdbc.update("UPDATE photo_album SET is_private = 1 WHERE id = ?", ALBUM_ID);
+        var uploaded = mvc.perform(multipart("/admin/albums/{id}/photos", ALBUM_ID)
+                        .file(new MockMultipartFile("files", "new.png", "image/png", pngBytes()))
+                        .with(user("editor").roles("admin")))
+                .andExpect(status().isOk()).andReturn().getResponse();
+        JsonNode album = json.readTree(uploaded.getContentAsByteArray()).path("data").get(0);
+        String image = album.path("photos").get(1).path("imageUrl").asText();
+        assertTrue(image.contains("?token="), "上传返回值应与管理员列表一样可直接预览");
+        mvc.perform(get(image.substring("/api".length())))
+                .andExpect(status().isOk()).andExpect(content().bytes(pngBytes()));
+        JsonNode detail = json.readTree(mvc.perform(get("/gallery/albums/{id}", ALBUM_ID))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsByteArray()).path("data");
+        for (JsonNode locked : List.of(publicSummary(), detail)) {
+            assertTrue(locked.path("locked").asBoolean());
+            assertEquals(2, locked.path("photoCount").asInt());
+            assertFalse(locked.hasNonNull("coverUrl"));
+            assertTrue(locked.path("photos").isArray() && locked.path("photos").isEmpty());
+        }
+    }
+
+    @Test
+    @DisplayName("公开摘要与详情的封面、计数一致，忽略删除照片并对相同排序、时间按 ID 排序")
+    void publicSummaryMatchesDetailAndFallsBackWhenTheChosenCoverIsGone() throws Exception {
+        long second = seedPhotoRow(881240L, 2);
+        long third = seedPhotoRow(881241L, 2);
+        albumService.setCover(ALBUM_ID, third);
+        assertEquals(3, publicSummary().path("photoCount").asInt());
+        assertEquals("/api/gallery/photos/" + third + "/image", publicSummary().path("coverUrl").asText());
+        jdbc.update("UPDATE album_photo SET is_deleted = 1 WHERE id = ?", PHOTO_ID);
+        jdbc.update("UPDATE photo_album SET cover_photo_id = ? WHERE id = ?", PHOTO_ID, ALBUM_ID);
+        var summary = publicSummary();
+        assertEquals(2, summary.path("photoCount").asInt());
+        assertEquals("/api/gallery/photos/" + second + "/image", summary.path("coverUrl").asText());
+        assertEquals(albumService.getPublicAlbum(ALBUM_ID, null).getCoverUrl(), summary.path("coverUrl").asText());
+        assertTrue(summary.path("photos").isArray() && summary.path("photos").isEmpty());
+        jdbc.update("UPDATE album_photo SET is_deleted = 1 WHERE album_id = ?", ALBUM_ID);
+        assertEquals(0, publicSummary().path("photoCount").asInt());
+        assertFalse(publicSummary().hasNonNull("coverUrl"));
+    }
+
+    private JsonNode publicSummary() throws Exception {
+        var response = mvc.perform(get("/gallery/albums")).andExpect(status().isOk()).andReturn().getResponse();
+        for (JsonNode album : json.readTree(response.getContentAsByteArray()).path("data")) {
+            if (album.path("id").asLong() == ALBUM_ID) return album;
+        }
+        throw new AssertionError("公开相册列表缺少种子相册");
     }
 
     // ------------------------------------------------------------------

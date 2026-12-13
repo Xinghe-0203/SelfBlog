@@ -62,7 +62,7 @@ class AiCommentModerationWiringTest {
         jdbc.update("DELETE FROM blog_post WHERE id = ?", POST_ID);
         jdbc.update("INSERT INTO blog_post (id, user_id, title, summary, content, category, status, "
                         + "create_time, update_time, is_deleted) VALUES (?, 1, ?, ?, ?, ?, 1, "
-                        + "TIMESTAMP '2026-10-16 09:00:00', TIMESTAMP '2026-10-16 09:00:00', 0)",
+                        + "'2026-10-16 09:00:00', '2026-10-16 09:00:00', 0)",
                 POST_ID, "留言接线测试文章", "摘要", "正文", "随笔");
     }
 

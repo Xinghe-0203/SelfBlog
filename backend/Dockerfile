@@ -6,19 +6,8 @@
 #   docker build -f backend/Dockerfile -t selfblog .
 # 或使用 backend/docker-compose*.yml（已配置 context: ..）。
 #
-# 【端口 / profile 契约】（2026-10-18 修复配置漂移）
-#   - 监听端口由 SERVER_PORT 决定，默认 8825（application.yml: server.port: ${SERVER_PORT:8825}）。
-#   - 镜像 ENV SERVER_PORT=8825，EXPOSE 8825，compose 也声明 8825。
-#   - HEALTHCHECK 不再硬编码端口：用 CMD 的 shell 形式 + ${SERVER_PORT:-8825}，
-#     这样即使运行时用 -e SERVER_PORT=xxxx 覆盖，探针也会打同一个端口。
-#     注意必须是 shell 形式（非 JSON 数组）：shell 形式经 /bin/sh -c 执行，变量才会展开；
-#     写成 CMD ["curl", ...] 则 ${SERVER_PORT:-8825} 不会展开。
-#     也注意不能写成 compose healthcheck 专用的 CMD- 变体类型（CMD- 后接 SHELL）：
-#     Dockerfile 的 HEALTHCHECK 只接受 CMD 或 NONE，写成该变体会导致构建解析失败。
-#     回归闸门 frontend/scripts/__tests__/docker-config.test.mjs 会断言全文件不含该串。
-#   - 生产必须以 prod profile 运行（compose 已设 SPRING_PROFILES_ACTIVE=prod）。
-#     未激活 profile 会回落到 "default"，使 application-prod.yml 全部失效
-#     （Swagger 对公网开放、management 暴露面不收窄、日志分流失效）。
+# 应用健康检查只在镜像定义；两个 Compose 方案均沿用，指定 prod 并保留各自的数据卷。
+# 单独 docker run 时需要显式选择 prod 和 SQLite 持久化位置，见 DEPLOY.md。
 # ============================================
 
 # ============================================
@@ -32,11 +21,12 @@ WORKDIR /build
 
 # 先复制后端声明与源码；前端目录与 backend 同级，插件通过 ../frontend 找到它。
 COPY backend/pom.xml backend/pom.xml
-COPY backend/src backend/src
+COPY backend/src/main backend/src/main
+COPY backend/src/build backend/src/build
 COPY frontend/ frontend/
 
 # 产出 target/selfblog.jar（finalName=selfblog），前端已内嵌为 static。
-RUN mvn -B -f backend/pom.xml clean package -DskipTests
+RUN mvn -B -ntp -f backend/pom.xml clean package -DskipTests
 
 # ============================================
 # Stage 2: Runtime Stage
@@ -66,13 +56,10 @@ ENV SERVER_PORT=8825 \
 
 EXPOSE 8825
 
-# 数据库就绪由 Compose 的 depends_on: condition: service_healthy 负责，
-# 单机默认启动无需 .env，自动生成的密钥保存在 /app/data/.selfblog 下。
-#
-# 探针端口必须与 SERVER_PORT 一致：这里用 CMD 的 shell 形式读 ${SERVER_PORT:-8825}，
-# 避免「应用实际监听 8888、探针打 8825」导致容器被判不健康并反复重启。
+# shell 形式在启动探针时读取实际端口。只走容器内回环，避开全局 HTTP 代理；
+# 请求超时短于 Docker 的探针超时，仅在失败时输出 curl 诊断。
 HEALTHCHECK --interval=10s --timeout=5s --start-period=60s --retries=3 \
-    CMD curl -f "http://localhost:${SERVER_PORT:-8825}/actuator/health" || exit 1
+    CMD curl -fsS --noproxy '*' --max-time 4 -o /dev/null "http://127.0.0.1:${SERVER_PORT:-8825}/actuator/health" || exit 1
 
 USER appuser
 

@@ -5,6 +5,7 @@ export interface PageField {
   label: string
   limit: number
   multiline?: boolean
+  hint?: string
 }
 /**
  * 页面级横幅能力。
@@ -30,6 +31,12 @@ const description: PageField = {
   limit: 1000,
   multiline: true
 }
+const homeLabel = (key: string, label: string, fallback: string): PageField => ({
+  key,
+  label,
+  limit: 14,
+  hint: '留空使用默认文案：' + fallback
+})
 const modules = (values: Record<string, string>) =>
   Object.entries(values).map(([key, label]) => ({ key, label }))
 /** 首页与关于页都支持横幅，且允许全部三种内容排布。 */
@@ -41,7 +48,26 @@ export const pageCatalog: Record<BuiltinPageId, PageCapability> = {
       title,
       description,
       { key: 'eyebrow', label: '标题上方短标签', limit: 300 },
-      { key: 'listTitle', label: '文章列表标题', limit: 300 }
+      { key: 'listTitle', label: '文章列表标题', limit: 300 },
+      homeLabel('authorRole', '侧栏作者身份', '博客作者'),
+      {
+        key: 'authorBio',
+        label: '侧栏作者简介',
+        limit: 300,
+        multiline: true,
+        hint: '留空隐藏侧栏简介，不改变首页介绍区和关于页。'
+      },
+      homeLabel('aboutLabel', '作者链接文字', '关于作者（空列表中为“了解作者”）'),
+      homeLabel('tagsTitle', '侧栏标签标题', '文章标签'),
+      homeLabel('allTagsLabel', '全部标签链接文字', '查看全部标签'),
+      homeLabel('archiveLabel', '归档入口文字', '按时间浏览文章'),
+      {
+        key: 'empty',
+        label: '暂无文章时的说明',
+        limit: 300,
+        multiline: true,
+        hint: '留空使用默认文案：这里还没有发布文章。'
+      }
     ],
     modules: modules({
       hero: '介绍区',

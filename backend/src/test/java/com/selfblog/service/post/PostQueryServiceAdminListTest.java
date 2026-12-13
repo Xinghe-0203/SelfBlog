@@ -112,6 +112,34 @@ class PostQueryServiceAdminListTest {
         assertEquals("正文乙", detail.getContent());
     }
 
+    @Test
+    void adminAndReviewPaginationHaveStableTiesAndPreserveOutOfRangeTotals() {
+        seed("并列待审核甲", "甲正文", 0);
+        seed("并列待审核乙", "乙正文", 0);
+        jdbc.update("UPDATE blog_post SET create_time = '2026-01-01 12:00:00' WHERE user_id = ?", AUTHOR_ID);
+        AdminPostQueryRequest admin = query();
+        admin.setPageSize(1);
+        admin.setKeyword("并列待审核");
+        assertEquals("并列待审核乙", postQueryService.getAdminPostList(admin).getRecords().getFirst().getTitle());
+        var first = postQueryService.getReviewList("并列待审核", 1, 1);
+        assertEquals("并列待审核乙", first.getRecords().getFirst().getTitle());
+        assertEquals("乙正文", first.getRecords().getFirst().getContent());
+        assertEquals(2, postQueryService.getReviewList("并列待审核", 3, 1).getTotal());
+        assertTrue(sqlCapture.containing("FROM sys_user ").stream()
+                .noneMatch(sql -> sql.contains("password")), "列表只需要作者展示字段");
+    }
+
+    @Test
+    void latestDraftAndDraftPageAgreeWhenSavedInTheSameSecond() {
+        for (long id : List.of(930111L, 930112L)) {
+            jdbc.update("INSERT INTO blog_draft(id,user_id,title,content,update_time,is_deleted)"
+                    + " VALUES(?,?,?,?,'2026-01-01 12:00:00',0)", id, AUTHOR_ID, "草稿" + id, "内容");
+        }
+        assertEquals(930112L, postQueryService.getLatestDraft(AUTHOR_ID).getDraftId());
+        assertEquals(930112L, postQueryService.getMyDrafts(AUTHOR_ID, 1, 1).getRecords().getFirst().getDraftId());
+        assertEquals(930111L, postQueryService.getMyDrafts(AUTHOR_ID, 2, 1).getRecords().getFirst().getDraftId());
+    }
+
     private static AdminPostQueryRequest query() {
         AdminPostQueryRequest request = new AdminPostQueryRequest();
         request.setUserId(AUTHOR_ID);

@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 /**
  * 样式入口的导入顺序是有语义的，不是随便排的：
  *
- * - `customize.css` 必须是**倒数第二个**（作者配置要压过皮肤与深色模式里同优先级的声明）；
+ * - `appearance.css`、`customize.css` 在皮肤之后，只有显式启用的 `liquid.css` 在它们之后；
  * - `print.css` 必须是**最后一个**（打印分支要能覆盖以上所有屏幕样式）。
  *
  * 这两条在普通浏览器里看不见（print 分支只在打印时生效，作者配置的覆盖面也无法肉眼验证），
@@ -26,11 +26,10 @@ async function importedModules() {
   return [...matches].map((match) => match[1])
 }
 
-test('main.css导入顺序：print.css 必须最后，customize.css 倒数第二', async () => {
+test('main.css导入顺序：作者外观、可选材质、打印依次导入', async () => {
   const names = await importedModules()
   assert.ok(names.length >= 15, `应导入全部样式模块，实际 ${names.length} 个`)
-  assert.equal(names.at(-1), 'print.css', 'print.css 必须是最后一个导入')
-  assert.equal(names.at(-2), 'customize.css', 'customize.css 必须紧挨在 print.css 之前')
+  assert.deepEqual(names.slice(-5), ['skins.css', 'appearance.css', 'customize.css', 'liquid.css', 'print.css'])
   assert.equal(names[0], 'variables.css', '设计 token 必须最先导入')
   assert.equal(new Set(names).size, names.length, '同一个模块不能被导入两次')
 })
