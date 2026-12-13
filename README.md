@@ -3,11 +3,36 @@
 [![CI](https://github.com/Xinghe-0203/SelfBlog/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Xinghe-0203/SelfBlog/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-**自己托管的单作者博客。** 用 Markdown 写文章，给旅途建相册，审核和回复读者留言。读者不用注册，可以直接阅读、搜索，或通过 RSS 订阅。
+**一个人写作，一个 JAR 部署。** SelfBlog 是为独立作者做的自托管博客。你可以把它放在 NAS、家用服务器或云服务器上，用自己的域名发文章、整理照片、与读者交流。读者不用注册，打开链接就能读，也能用订阅器追更。
 
-Vue 3 页面和 Spring Boot API 打进同一个 JAR。默认使用 SQLite，运行只需 Java 21，不必先装数据库、配置模型服务或创建 `.env`。
+[快速开始](#快速开始) · [AI 写作与 SEO](#ai-写作与-seo) · [外观与首页](docs/appearance.md) · [部署与备份](backend/DEPLOY.md) · [完整文档](docs/README.md)
 
-[快速开始](#快速开始) · [文档导航](docs/README.md) · [外观与首页](docs/appearance.md) · [部署与备份](backend/DEPLOY.md) · [参与开发](CONTRIBUTING.md) · [更新日志](CHANGELOG.md)
+![SelfBlog 首页：文章列表、侧栏、首页封面和可选的液态玻璃导航](docs/images/selfblog-home.webp)
+
+*实际运行截图，使用演示内容。默认保留经典外观；图中为后台可选的液态玻璃预设。*
+
+## 关于 SelfBlog
+
+SelfBlog 想做的是**让个人博客好搭、好写，也好带走**。不必先搭一堆服务，更不用为了改首页一句话去编辑源码。
+
+- **装起来省事。** 前端与 API 打在同一个 JAR 里，服务器只需 Java 21。SQLite 默认可用，不强制要求 `.env`、独立数据库或 Node.js；要改端口、切 MySQL 或配 SMTP，再通过可选配置处理。
+- **写作有自己的节奏。** Markdown 编辑器支持草稿、预览和定时发布；发布后还能置顶、查看修订和恢复旧版本。主题、横幅、导航、侧栏文字都能在后台调，改完先预览再发布。
+- **读起来也顺手。** 读者可按标签、时间和关键词找文章。目录、代码复制、阅读进度和手机深色模式都为长文设计。相册可公开或设密码，读者留言可由作者审核和回复。
+- **内容不被平台锁住。** 数据库、上传文件和签名密钥都在自己的部署目录，照着[备份指南](backend/DEPLOY.md#3-数据与备份)就能带走。站点还提供 RSS、Atom、JSON Feed 和站点地图。
+
+## AI 写作与 SEO
+
+AI 是**可选工具**，不是启动条件。不配置模型，也能照常写作、发布和维护博客。
+
+| 什么时候用 | SelfBlog 能帮什么 |
+| --- | --- |
+| 正在写 | 对选中的文字润色、续写、精简或翻译，也能生成摘要候选。改动发生在当前编辑稿里，由你存稿和发布。 |
+| 准备发布 | 从后台校对文章，生成或手工调整 SEO 标题、描述等元数据。可选择发布后异步生成 SEO；它不会代你发布文章。 |
+| 维护内容 | AI 给出留言审核建议，不会自动放行或隐藏；支持图像输入的模型还可为相册生成说明候选。 |
+
+在 **后台 → SEO 管理 → AI 辅助与 SEO** 接入 DeepSeek 或其他 OpenAI 兼容接口。使用 AI 时，任务所需的文章内容、选区或图片会交给你配置的模型服务，请按你的隐私要求选择服务。
+
+![SelfBlog 后台：配置 AI 服务、测试连通性与管理 SEO](docs/images/selfblog-ai.webp)
 
 ## 快速开始
 
@@ -82,6 +107,12 @@ docker exec selfblog-app cat /app/data/.selfblog/setup-code.txt
 - **准备上线**：单 JAR 用 `java -jar selfblog.jar --spring.profiles.active=prod` 启动。Compose 已启用生产配置。配置站点域名，检查订阅源的绝对链接。
 - **备份或迁移**：默认 SQLite 安装停服后，一起备份 `campus_blog.db`、`data/.selfblog/`、`uploads/` 和 `gallery-media/`。如果自定义了数据库路径或密钥，按实际配置备份，妥善保管凭据。
 - **修改端口、数据库或 SMTP**：把[配置模板](backend/.env.example)复制为启动目录下的 `.env`，只启用需要的配置，再重启。不创建该文件仍可按默认值运行。换 MySQL 或升级旧站前先查[部署指南](backend/DEPLOY.md)。
+
+## 更多实拍
+
+| 手机深色模式 | 后台玻璃效果 |
+| --- | --- |
+| ![手机深色首页](docs/images/selfblog-mobile-dark.webp) | ![后台调节液态玻璃高光、饱和与圆角](docs/images/selfblog-appearance.webp) |
 
 ## 开发与文档
 
