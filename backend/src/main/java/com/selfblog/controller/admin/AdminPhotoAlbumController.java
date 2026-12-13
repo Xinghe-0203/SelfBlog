@@ -72,4 +72,32 @@ public class AdminPhotoAlbumController {
         albumService.updatePhotoCaption(albumId, photoId, form == null ? null : form.getCaption());
         return Result.success(null);
     }
+
+    /**
+     * 把某张照片设为相册封面。
+     */
+    @PutMapping("/{albumId}/cover/{photoId}")
+    public Result<Void> setCover(@PathVariable Long albumId, @PathVariable Long photoId) {
+        albumService.setCover(albumId, photoId);
+        return Result.success(null);
+    }
+
+    /**
+     * 清除自定义封面（回落到第一张照片）。
+     */
+    @DeleteMapping("/{albumId}/cover")
+    public Result<Void> clearCover(@PathVariable Long albumId) {
+        albumService.clearCover(albumId);
+        return Result.success(null);
+    }
+
+    /**
+     * 按整份顺序重排照片（body 必须恰好包含该相册全部照片的 ID）。
+     */
+    @PutMapping("/{albumId}/photos/order")
+    public Result<Void> reorderPhotos(@PathVariable Long albumId,
+                                      @Valid @RequestBody com.selfblog.dto.site.PhotoOrderForm form) {
+        albumService.reorderPhotos(albumId, form.getPhotoIds());
+        return Result.success(null);
+    }
 }

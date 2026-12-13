@@ -11,6 +11,7 @@ import com.selfblog.entity.BlogPost;
 import com.selfblog.vo.post.ArchivePostVO;
 import com.selfblog.vo.post.AdjacentPostVO;
 import com.selfblog.vo.post.PostDetailResponse;
+import com.selfblog.vo.post.RandomPostVO;
 import com.selfblog.vo.post.PostListResponse;
 import com.selfblog.vo.post.RelatedPostVO;
 
@@ -89,6 +90,13 @@ public interface BlogPostService extends IService<BlogPost> {
      * @return 最多 5 篇；未发布文章返回空列表，文章不存在抛 404
      */
     List<RelatedPostVO> getRelatedPosts(Long postId);
+
+    /**
+     * 随机取一篇已发布文章（「随便看看」），委托给 PostQueryService
+     *
+     * @return 随机文章的 id 与标题；全站没有已发布文章时抛 404
+     */
+    RandomPostVO getRandomPublishedPost();
 
     /**
      * 获取全站归档（精简字段，已发布文章按创建时间倒序），委托给 PostQueryService
@@ -264,4 +272,18 @@ public interface BlogPostService extends IService<BlogPost> {
      * @param reason 驳回原因
      */
     void rejectPost(Long postId, Long reviewerId, String reason);
+
+    /**
+     * 把文章恢复到某一条修订。
+     *
+     * <p>恢复本身也是一次修改：当前状态会先被存成一条新修订，所以「恢复错了」还能再恢复回去。
+     * 修订里记录的标签会先过滤掉已被删除的标签。</p>
+     *
+     * @param postId     文章ID
+     * @param revisionId 修订ID（必须属于这篇文章）
+     * @param userId     操作人ID
+     * @param isAdmin    操作人是否管理员
+     * @return 恢复后的文章详情
+     */
+    PostDetailResponse restoreRevision(Long postId, Long revisionId, Long userId, boolean isAdmin);
 }

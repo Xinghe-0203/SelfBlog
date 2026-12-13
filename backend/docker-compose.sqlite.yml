@@ -3,8 +3,7 @@
 # 只有应用服务：SQLite 文件、上传与相册媒体全部持久化到命名卷。
 #
 # 与 docker-compose.yml（MySQL）二选一，不要同时启动。
-# 已有数据库不会自动迁移：把既有 campus_blog.db 放进 sqlite_data 卷
-# 或改用 MySQL 方案，再启动本文件。
+# 升级前备份 sqlite_data 卷中的数据库和 .selfblog 密钥目录。
 #
 # 使用：docker compose -f backend/docker-compose.sqlite.yml up -d --build
 # ============================================
@@ -18,12 +17,14 @@ services:
     container_name: selfblog-app
     restart: unless-stopped
     env_file:
-      - .env
+      - path: .env
+        required: false
     environment:
       # 显式选择 SQLite；数据库文件与 WAL/SHM 同目录持久化
       DB_TYPE: sqlite
       DB_URL_SQLITE: jdbc:sqlite:/app/data/campus_blog.db
-      JWT_SECRET: ${JWT_SECRET}
+      JWT_SECRET: ${JWT_SECRET:-}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
       JWT_EXPIRATION: ${JWT_EXPIRATION:-86400000}
       JWT_REFRESH_EXPIRATION: ${JWT_REFRESH_EXPIRATION:-604800000}
       # 【契约】监听端口必须与 Dockerfile HEALTHCHECK / ports 映射一致；

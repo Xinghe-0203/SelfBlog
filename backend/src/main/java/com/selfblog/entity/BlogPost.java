@@ -1,6 +1,7 @@
 package com.selfblog.entity;
 
 import com.baomidou.mybatisplus.annotation.*;
+import com.selfblog.common.enums.PostStatus;
 import io.swagger.v3.oas.annotations.media.Schema;
 import lombok.Data;
 
@@ -71,7 +72,7 @@ public class BlogPost implements Serializable {
     @Schema(description = "分享数")
     private Integer shareCount;
 
-    @Schema(description = "文章状态：0=待审核，1=已发布，2=已驳回")
+    @Schema(description = "文章状态：0=待审核，1=已发布，2=已驳回，3=定时发布中")
     private Integer status;
 
     @Schema(description = "审核人ID")
@@ -82,6 +83,21 @@ public class BlogPost implements Serializable {
 
     @Schema(description = "驳回原因")
     private String rejectReason;
+
+    /**
+     * 置顶时间；{@code null} 表示未置顶。「最新」列表把置顶文章排在最前，多篇之间按此时间倒序
+     * （后置顶的更靠前）。只有管理员能改，见 {@code PostPublishService.setPinned}。
+     */
+    @Schema(description = "置顶时间；null=未置顶")
+    private LocalDateTime pinnedAt;
+
+    /**
+     * 定时发布时间。<b>仅当 {@code status = 3}（定时发布中）时非空</b>，两者必须一起改：
+     * 到点后由后台任务把状态改为已发布、把这里清空。时间按服务器本地时区存储，与
+     * {@link #createTime} 同一套约定。
+     */
+    @Schema(description = "定时发布时间；仅 status=3 时非空")
+    private LocalDateTime scheduledAt;
 
     @Schema(description = "创建时间")
     @TableField(fill = FieldFill.INSERT)
@@ -94,6 +110,16 @@ public class BlogPost implements Serializable {
     @Schema(description = "逻辑删除：0=正常，1=删除")
     @TableLogic
     private Integer isDeleted;
+
+    /** 是否已发布。{@code status} 为空按「未发布」处理，宁可少算也不能把草稿当成已发布。 */
+    public boolean isPublished() {
+        return status != null && status == PostStatus.PUBLISHED.getValue();
+    }
+
+    /** 是否在定时发布队列里（{@code status = 3}）。 */
+    public boolean isScheduled() {
+        return status != null && status == PostStatus.SCHEDULED.getValue();
+    }
 
     /**
      * 兼容方法：返回第一个话题ID

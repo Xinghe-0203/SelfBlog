@@ -543,7 +543,7 @@ spring:
 数据库密码、JWT 密钥绝不能提交进 Git。SelfBlog 的做法：
 
 1. 仓库里放 `.env.example`（无真实值，可提交）
-2. 本地复制为 `.env`（填真实值，被 .gitignore 排除）
+2. 默认安装无需创建 `.env`。如需固定密钥或预设初始密码，可复制为 `.env` 并填写自己的值。
 3. 启动时 `DotenvConfig` 用 **Java Properties 格式**解析 `.env`，查找顺序为工作目录 → 用户主目录
 
 ```properties

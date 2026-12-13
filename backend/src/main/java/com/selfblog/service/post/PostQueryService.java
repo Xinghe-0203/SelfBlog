@@ -11,6 +11,7 @@ import com.selfblog.vo.post.ArchivePostVO;
 import com.selfblog.vo.post.AdjacentPostVO;
 import com.selfblog.vo.post.PostDetailResponse;
 import com.selfblog.vo.post.PostListResponse;
+import com.selfblog.vo.post.RandomPostVO;
 import com.selfblog.vo.post.RelatedPostVO;
 
 import java.util.List;
@@ -109,6 +110,15 @@ public interface PostQueryService extends IService<BlogPost> {
      * @return 最多 5 篇的相关文章（可能少于 5 篇甚至为空）
      */
     List<RelatedPostVO> getRelatedPosts(Long postId);
+
+    /**
+     * 随机取一篇已发布文章（「随便看看」入口）。每次调用返回不同的文章，但不保证不重复；
+     * 已删除、未发布的文章永不入选。
+     *
+     * @return 随机文章的 id 与标题
+     * @throws com.selfblog.common.exception.BusinessException 全站还没有已发布文章（404）
+     */
+    RandomPostVO getRandomPublishedPost();
 
     /**
      * 获取全站归档（归档页时间轴），只返回已发布文章。

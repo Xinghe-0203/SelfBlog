@@ -61,6 +61,7 @@ export interface User {
 export interface LoginRequest {
   username: string
   password: string
+  setupCode?: string
   email?: string
   remember?: boolean
   loginType?: string

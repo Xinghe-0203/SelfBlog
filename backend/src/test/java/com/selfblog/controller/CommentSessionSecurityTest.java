@@ -78,26 +78,29 @@ class CommentSessionSecurityTest {
     void realCommentCreationAllowsFiveThenReturns429AndOtherIpStillWorks() throws Exception {
         jdbc.update("INSERT INTO blog_post(id,user_id,title,content,status,is_deleted,create_time) "
                 + "VALUES(1999001,?,'限流回归文章','正文',1,0,CURRENT_TIMESTAMP)", author.getId());
-        String body = """
-                {"postId":1999001,"visitorId":"security-test-visitor","nickname":"读者","content":"真实评论限流回归"}
-                """;
+        // 反垃圾要求「打开留言框到提交至少 3 秒」，同时同一访客 10 分钟内不能重复相同内容：
+        // 这条用例验的是限流，所以每次请求换一个访客标识与内容，让反垃圾闸门全部放行。
+        long startedAt = System.currentTimeMillis() - 10_000L;
+        java.util.function.IntFunction<String> bodyOf = index -> """
+                {"postId":1999001,"visitorId":"security-test-visitor-%d","nickname":"读者","content":"真实评论限流回归 %d","startedAt":%d}
+                """.formatted(index, index, startedAt);
         for (int i = 0; i < 5; i++) {
             mvc.perform(post("/api/guest-comments").with(request -> {
                         request.setRemoteAddr("203.0.113.31"); return request;
-                    }).contentType(MediaType.APPLICATION_JSON).content(body))
+                    }).contentType(MediaType.APPLICATION_JSON).content(bodyOf.apply(i)))
                     .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(200));
         }
         mvc.perform(post("/api/guest-comments").with(request -> {
                     request.setRemoteAddr("203.0.113.31"); return request;
-                }).contentType(MediaType.APPLICATION_JSON).content(body))
+                }).contentType(MediaType.APPLICATION_JSON).content(bodyOf.apply(9)))
                 .andExpect(status().isTooManyRequests()).andExpect(jsonPath("$.code").value(429));
         mvc.perform(post(java.net.URI.create("/api/%67uest-comments")).with(request -> {
                     request.setRemoteAddr("203.0.113.31"); return request;
-                }).contentType(MediaType.APPLICATION_JSON).content(body))
+                }).contentType(MediaType.APPLICATION_JSON).content(bodyOf.apply(10)))
                 .andExpect(status().isTooManyRequests());
         mvc.perform(post("/api/guest-comments").with(request -> {
                     request.setRemoteAddr("203.0.113.32"); return request;
-                }).contentType(MediaType.APPLICATION_JSON).content(body))
+                }).contentType(MediaType.APPLICATION_JSON).content(bodyOf.apply(11)))
                 .andExpect(status().isOk());
         assertEquals(6, jdbc.queryForObject("SELECT COUNT(*) FROM guest_comment WHERE post_id=1999001", Integer.class));
     }

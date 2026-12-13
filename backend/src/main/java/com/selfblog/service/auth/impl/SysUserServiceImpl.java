@@ -16,6 +16,7 @@ import com.selfblog.entity.SysUser;
 import com.selfblog.mapper.SysUserMapper;
 import com.selfblog.service.auth.SysUserService;
 import com.selfblog.config.security.SecurityProperties;
+import com.selfblog.config.LocalSecrets;
 import com.selfblog.utils.*;
 import com.selfblog.vo.user.AdminUserVO;
 import com.selfblog.vo.user.UserLoginResponse;
@@ -23,6 +24,7 @@ import com.selfblog.vo.user.UserRegisterResponse;
 import com.selfblog.vo.user.UserVO;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DataAccessException;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.stereotype.Service;
@@ -50,6 +52,12 @@ public class SysUserServiceImpl extends ServiceImpl<SysUserMapper, SysUser> impl
 
     @Autowired
     private SecurityProperties securityProperties;
+
+    @Autowired
+    private LocalSecrets secrets;
+
+    @Value("${ADMIN_USERNAME:admin}")
+    private String adminUsername;
 
     @Autowired
     private JwtUtils jwtUtils;
@@ -219,6 +227,30 @@ public class SysUserServiceImpl extends ServiceImpl<SysUserMapper, SysUser> impl
     }
 
     @Override
+    public boolean isSetupRequired() {
+        SysUser admin = baseMapper.selectRawByUsername(adminUsername);
+        return admin != null && "admin".equals(admin.getRole()) && !Integer.valueOf(1).equals(admin.getIsDeleted())
+                && LocalSecrets.isPending(admin.getPassword());
+    }
+
+    private void finishSetup(SysUser admin, String password, String code) {
+        if (password == null || password.length() < 12 || password.length() > 50) {
+            throw new BusinessException(400, "请设置 12 至 50 个字符的密码");
+        }
+        if (password.equals(code)) {
+            throw new BusinessException(400, "请勿使用设置码作为密码");
+        }
+        validatePasswordStrength(password);
+        String hash = passwordEncoder.encode(password);
+        // 只有第一个成功替换设置码摘要的请求可以签发令牌。
+        if (inTransaction(() -> baseMapper.updatePasswordIfUnchanged(admin.getId(), admin.getPassword(), hash)) != 1) {
+            throw new BusinessException(409, "设置码已失效，请刷新后登录");
+        }
+        admin.setPassword(hash);
+        secrets.removeCode();
+    }
+
+    @Override
     public UserLoginResponse login(UserLoginRequest request) {
         // 参数校验：支持用户名或邮箱登录
         String loginAccount = request.getUsername();
@@ -280,7 +312,14 @@ public class SysUserServiceImpl extends ServiceImpl<SysUserMapper, SysUser> impl
 
         // 验证密码。BCrypt 是 CPU 密集型慢哈希（cost=12 时单次约 0.4-0.5s），
         // 必须在事务之外执行：否则整个校验期间会独占数据库连接（SQLite 池大小 1 时阻塞全站）。
-        if (!passwordEncoder.matches(request.getPassword(), verifiedUser.getPassword())) {
+        boolean pending = LocalSecrets.isPending(verifiedUser.getPassword());
+        if (request.getSetupCode() != null && !pending) {
+            throw new BusinessException(409, "设置码已失效，请刷新后登录");
+        }
+        boolean valid = pending
+                ? LocalSecrets.matchesCode(request.getSetupCode(), verifiedUser.getPassword())
+                : passwordEncoder.matches(request.getPassword(), verifiedUser.getPassword());
+        if (!valid) {
             String accountLabel = emailLogin ? "邮箱" : "用户名";
             log.warn("用户登录失败: account={}, 原因={}或密码错误", account, accountLabel);
             LogUtils.logLogin(maskAccount(account), false,
@@ -306,6 +345,10 @@ public class SysUserServiceImpl extends ServiceImpl<SysUserMapper, SysUser> impl
             LogUtils.logLogin(maskAccount(account), false,
                     LogUtils.getClientIpFromCurrentRequest(), "not_admin");
             throw new BusinessException(403, "此博客仅开放作者后台登录");
+        }
+
+        if (pending) {
+            finishSetup(verifiedUser, request.getPassword(), request.getSetupCode());
         }
 
         // 登录成功，重置失败计数和锁定（短事务 3）
@@ -548,20 +591,19 @@ public class SysUserServiceImpl extends ServiceImpl<SysUserMapper, SysUser> impl
         if (avatar == null || avatar.trim().isEmpty()) {
             throw new BusinessException(400, "头像URL不能为空");
         }
-        if (avatar.length() > 2048) {
-            throw new BusinessException(400, "头像URL长度不能超过2048字符");
+        if (avatar.length() > AVATAR_MAX_LENGTH) {
+            throw new BusinessException(400, "头像URL长度不能超过" + AVATAR_MAX_LENGTH + "字符");
         }
         if (!avatar.startsWith("/") && !avatar.startsWith("http://") && !avatar.startsWith("https://")) {
             throw new BusinessException(400, "头像URL格式无效");
         }
 
-        SysUser user = this.getById(userId);
-        if (user == null) {
+        if (!update(new LambdaUpdateWrapper<SysUser>()
+                .eq(SysUser::getId, userId)
+                .set(SysUser::getAvatar, avatar.trim())
+                .set(SysUser::getUpdateTime, LocalDateTime.now()))) {
             throw new BusinessException(404, "用户不存在");
         }
-
-        user.setAvatar(avatar.trim());
-        this.updateById(user);
         log.info("用户头像更新成功: userId={}", userId);
     }
 
@@ -571,25 +613,20 @@ public class SysUserServiceImpl extends ServiceImpl<SysUserMapper, SysUser> impl
         if (userId == null) {
             throw new BusinessException(400, "用户ID不能为空");
         }
-        if (coverImage != null && coverImage.length() > 2048) {
-            throw new BusinessException(400, "封面图URL长度不能超过2048字符");
+        if (coverImage != null && coverImage.length() > COVER_IMAGE_MAX_LENGTH) {
+            throw new BusinessException(400, "封面图URL长度不能超过" + COVER_IMAGE_MAX_LENGTH + "字符");
         }
 
-        SysUser user = this.getById(userId);
-        if (user == null) {
+        String url = coverImage == null || coverImage.isBlank() ? null : coverImage.trim();
+        if (url != null && !url.startsWith("/") && !url.startsWith("http://") && !url.startsWith("https://")) {
+            throw new BusinessException(400, "封面图URL格式无效");
+        }
+        if (!update(new LambdaUpdateWrapper<SysUser>()
+                .eq(SysUser::getId, userId)
+                .set(SysUser::getCoverImage, url)
+                .set(SysUser::getUpdateTime, LocalDateTime.now()))) {
             throw new BusinessException(404, "用户不存在");
         }
-
-        if (coverImage != null) {
-            String trimmed = coverImage.trim();
-            if (!trimmed.startsWith("/") && !trimmed.startsWith("http://") && !trimmed.startsWith("https://")) {
-                throw new BusinessException(400, "封面图URL格式无效");
-            }
-            user.setCoverImage(trimmed);
-        } else {
-            user.setCoverImage(null);
-        }
-        this.updateById(user);
         log.info("用户封面图更新成功: userId={}", userId);
     }
 

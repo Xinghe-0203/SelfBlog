@@ -1,5 +1,6 @@
 package com.selfblog.utils;
 
+import jakarta.servlet.ServletRequestWrapper;
 import jakarta.servlet.http.HttpServletRequest;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -38,16 +39,33 @@ public class LogUtils {
             "^([0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}$|^::$|^([0-9a-fA-F]{1,4}:){1,7}:$|^([0-9a-fA-F]{1,4}:){1,6}:[0-9a-fA-F]{1,4}$|^([0-9a-fA-F]{1,4}:){1,5}(:[0-9a-fA-F]{1,4}){1,2}$|^([0-9a-fA-F]{1,4}:){1,4}(:[0-9a-fA-F]{1,4}){1,3}$|^([0-9a-fA-F]{1,4}:){1,3}(:[0-9a-fA-F]{1,4}){1,4}$|^([0-9a-fA-F]{1,4}:){1,2}(:[0-9a-fA-F]{1,4}){1,5}$|^[0-9a-fA-F]{1,4}:((:[0-9a-fA-F]{1,4}){1,6})$|^:((:[0-9a-fA-F]{1,4}){1,7}|:)$|^fe80:([0-9a-fA-F]{0,4}){0,4}%[0-9a-zA-Z]+$|^::(ffff(:0{1,4})?:)?((25[0-5]|(2[0-4]|1?\\d)\\d?)\\.){3}(25[0-5]|(2[0-4]|1?\\d)\\d?)$|^([0-9a-fA-F]{1,4}:){1,4}:((25[0-5]|(2[0-4]|1?\\d)\\d?)\\.){3}(25[0-5]|(2[0-4]|1?\\d)\\d?)$"
     );
 
-    /** 可信的代理头列表（按优先级排序） */
-    private static final String[] TRUSTED_PROXY_HEADERS = {
-            "X-Forwarded-For",
+    /** 记录整条代理链的请求头；只有直连对端是可信代理时才读取。 */
+    private static final String FORWARDED_FOR_HEADER = "X-Forwarded-For";
+
+    /**
+     * 只记录「一跳」客户端地址的代理头（按优先级排序）。
+     * 仅当 {@code X-Forwarded-For} 缺失或整段不可用时才使用。
+     */
+    private static final String[] SINGLE_HOP_PROXY_HEADERS = {
             "Proxy-Client-IP",
             "WL-Proxy-Client-IP",
             "X-Real-IP"
     };
 
+    /**
+     * Tomcat 的 RemoteIpValve（{@code server.forward-headers-strategy=native}）改写
+     * {@code getRemoteAddr()} 时，会把真实的直连对端地址放进这个请求属性。
+     */
+    private static final String TOMCAT_REMOTE_ADDR_ATTRIBUTE = "org.apache.tomcat.remoteAddr";
+
+    /** 拆请求包装链的最大层数：防御性上限，正常请求链远小于此值。 */
+    private static final int MAX_UNWRAP_DEPTH = 16;
+
     /** 不可信的IP值 */
     private static final String UNKNOWN_IP = "unknown";
+
+    /** 无法得到有效客户端地址时的占位值。 */
+    private static final String FALLBACK_IP = "0.0.0.0";
 
     /** MDC键常量 */
     public static final String TRACE_ID = "traceId";
@@ -249,45 +267,122 @@ public class LogUtils {
      * 获取客户端真实IP地址
      * 安全实现：防止IP伪造攻击
      *
-     * 策略：
-     * 1. 只在信任的代理环境下使用代理头
-     * 2. 对所有IP进行格式校验，拒绝非法格式
-     * 3. 多级代理时只取第一个有效的真实客户端IP
+     * <p>策略：</p>
+     * <ol>
+     *   <li>信任的起点永远是<b>真实的 TCP 对端</b>（见 {@link #unwrap}），而不是可能已被
+     *       包装器改写过的 {@code getRemoteAddr()}；</li>
+     *   <li>只有对端本身是可信代理时才读取代理头；</li>
+     *   <li>{@code X-Forwarded-For} <b>从右向左</b>逐跳解析：跳过仍在白名单里的代理，
+     *       第一个不是可信代理的地址才是客户端；</li>
+     *   <li>所有进入结果的地址都经过格式校验。</li>
+     * </ol>
+     *
+     * <p><b>为什么不能取「第一个合法 IP」（2026-12-12 修复）</b>：nginx 的
+     * {@code $proxy_add_x_forwarded_for} 会把客户端<b>自己带来的</b> X-Forwarded-For 拼在最左边，
+     * 最左一节完全由客户端控制。旧实现取最左一节，等于让客户端自己指定限流桶与审计 IP；
+     * 客户端只要伪造这个头就能绕过登录、留言、相册解锁等所有按 IP 的限流。</p>
+     *
+     * <p><b>为什么必须拆包装</b>：{@code server.forward-headers-strategy=framework} 时，
+     * Spring 的 {@code ForwardedHeaderFilter} 会<b>无条件</b>（不看对端是谁）用转发头改写
+     * {@code getRemoteAddr()}，并把转发头从包装后的请求里隐藏。于是旧实现在直连场景下拿到的
+     * 「remoteAddr」就是攻击者填的值，白名单判断形同虚设（已用真实请求复现）。
+     * 拆到最内层请求后，对端地址与转发头都恢复为网络层看到的样子。</p>
      *
      * @param request HTTP请求
      * @return 客户端IP地址，如果无法获取则返回"0.0.0.0"
      */
     public static String getClientIp(HttpServletRequest request) {
-        String remoteAddr = request.getRemoteAddr();
+        HttpServletRequest raw = unwrap(request);
+        String peer = rawPeerAddress(raw);
+        // 对端不在白名单：它自报的任何代理头都不可信，归因就是对端本身。
+        if (!isTrustedProxy(peer)) {
+            return usableIpOrFallback(peer);
+        }
+        return usableIpOrFallback(resolveThroughTrustedProxies(raw, peer));
+    }
 
-        // 只有直连对端本身是可信代理时才采用代理头：否则任何客户端都能靠伪造
-        // X-Forwarded-For 污染审计日志与限流计数（同一个请求在两处得到不同 IP）。
-        if (isTrustedProxy(remoteAddr)) {
-            for (String header : TRUSTED_PROXY_HEADERS) {
-                String headerValue = request.getHeader(header);
-                if (headerValue == null || headerValue.isEmpty() || UNKNOWN_IP.equalsIgnoreCase(headerValue.trim())) {
-                    continue;
-                }
-                // X-Forwarded-For 可能是 "client, proxy1, proxy2" 列表，取第一个合法 IP。
-                for (String candidate : headerValue.split(",")) {
-                    String ip = candidate.trim();
-                    if (isValidIp(ip)) {
-                        log.debug("IP from {}: {}", header, ip);
-                        return ip;
-                    }
-                }
+    /**
+     * 拆掉请求包装链，返回最内层的请求。
+     *
+     * <p> Spring 的 {@code ForwardedHeaderFilter} 与 Spring Security 都会包装请求；
+     * 前者的包装器会改写 {@code getRemoteAddr()} 并隐藏转发头。只有最内层请求上的
+     * 对端地址与请求头才是未经改写的原值。层数上限只是防御，防止病态的自包装链死循环。</p>
+     */
+    static HttpServletRequest unwrap(HttpServletRequest request) {
+        HttpServletRequest current = request;
+        for (int depth = 0; depth < MAX_UNWRAP_DEPTH; depth++) {
+            if (!(current instanceof ServletRequestWrapper wrapper)) break;
+            if (!(wrapper.getRequest() instanceof HttpServletRequest inner) || inner == current) break;
+            current = inner;
+        }
+        return current;
+    }
+
+    /** 未经代理头改写的直连对端地址（兼容 Tomcat RemoteIpValve）。 */
+    private static String rawPeerAddress(HttpServletRequest raw) {
+        Object valvePeer = raw.getAttribute(TOMCAT_REMOTE_ADDR_ATTRIBUTE);
+        return valvePeer instanceof String value ? value : raw.getRemoteAddr();
+    }
+
+    /**
+     * 对端是可信代理时，沿代理链找出客户端。
+     *
+     * <p>{@code X-Forwarded-For} 的语义是「每一跳代理把自己看到的对端追加到右边」，
+     * 所以最右边一节由离应用最近的可信代理写入、最不可伪造；越往左越接近客户端、
+     * 也越不可信。从右向左走，只要当前地址还是可信代理就继续向左取上一跳，
+     * 遇到第一个非可信地址即为客户端。任何非法的中间段都会让解析在此止步——
+     * 不能越过一段不可信的数据再去相信它左边的值。</p>
+     */
+    private static String resolveThroughTrustedProxies(HttpServletRequest raw, String peer) {
+        String forwardedFor = raw.getHeader(FORWARDED_FOR_HEADER);
+        if (forwardedFor != null && !forwardedFor.isBlank()) {
+            String[] hops = forwardedFor.split(",");
+            String client = peer;
+            for (int i = hops.length - 1; i >= 0 && isTrustedProxy(client); i--) {
+                String hop = normalizeIpLiteral(hops[i]);
+                if (!isValidIp(hop)) break;
+                client = hop;
+            }
+            if (!client.equals(peer)) {
+                log.debug("IP from {}: {}", FORWARDED_FOR_HEADER, client);
+                return client;
             }
         }
-
-        // 回退到request.getRemoteAddr()
-        if (isValidIp(remoteAddr)) {
-            log.debug("IP from getRemoteAddr: {}", remoteAddr);
-            return remoteAddr;
+        // 没有（可用的）代理链：退而使用只记录一跳的代理头。
+        for (String header : SINGLE_HOP_PROXY_HEADERS) {
+            String candidate = normalizeIpLiteral(raw.getHeader(header));
+            if (isValidIp(candidate)) {
+                log.debug("IP from {}: {}", header, candidate);
+                return candidate;
+            }
         }
+        log.debug("IP from getRemoteAddr: {}", peer);
+        return peer;
+    }
 
-        // 无法获取有效IP时返回默认值
-        log.warn("Unable to get valid client IP, returning 0.0.0.0");
-        return "0.0.0.0";
+    /**
+     * 把代理头里的一节规整成纯 IP 字面量：去空白、忽略 {@code unknown}、
+     * 去掉 IPv6 的方括号写法（{@code [2001:db8::1]:443}）与 IPv4 的端口后缀
+     * （{@code 203.0.113.5:8443}）。不是合法写法时原样返回，交由格式校验拒绝。
+     */
+    private static String normalizeIpLiteral(String raw) {
+        if (raw == null) return null;
+        String value = raw.trim();
+        if (value.isEmpty() || UNKNOWN_IP.equalsIgnoreCase(value)) return null;
+        int bracket = value.indexOf(']');
+        if (value.startsWith("[") && bracket > 0) return value.substring(1, bracket);
+        int colon = value.indexOf(':');
+        if (colon > -1 && value.indexOf(':', colon + 1) < 0 && value.indexOf('.') > -1) {
+            return value.substring(0, colon);
+        }
+        return value;
+    }
+
+    /** 地址合法则原样返回，否则（无法取得有效地址）返回占位值。 */
+    private static String usableIpOrFallback(String ip) {
+        if (isValidIp(ip)) return ip;
+        log.warn("Unable to get valid client IP, returning {}", FALLBACK_IP);
+        return FALLBACK_IP;
     }
 
     /**
@@ -352,8 +447,10 @@ public class LogUtils {
         // 去除空格
         ip = ip.trim();
 
-        // 检查长度（IPv4最大15字符，IPv6最大39字符）
-        if (ip.length() > 39 || ip.length() < 7) {
+        // 检查长度（IPv4最大15字符，IPv6最大39字符）。
+        // 下限不能卡在 7：IPv6 的合法写法可以很短（环回是 "::1"，3 个字符），
+        // 是否合法交给下面的两个正则判断，这里只挡明显超长与空串。
+        if (ip.length() > 39 || ip.length() < 2) {
             return false;
         }
 

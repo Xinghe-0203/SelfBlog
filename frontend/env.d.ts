@@ -7,14 +7,10 @@ declare module '*.vue' {
 }
 
 interface ImportMetaEnv {
-  /** API 基础路径 */
-  readonly VITE_API_BASE_URL: string
   /** API 目标地址（开发环境） */
   readonly VITE_API_TARGET?: string
   /** 应用标题 */
-  readonly VITE_APP_TITLE: string
-  /** 应用版本 */
-  readonly VITE_APP_VERSION: string
+  readonly VITE_APP_TITLE?: string
 }
 
 interface ImportMeta {

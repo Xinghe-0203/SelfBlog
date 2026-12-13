@@ -85,7 +85,7 @@ services:
       DB_USERNAME: ${DB_USERNAME:-campus_blog}
       DB_PASSWORD: ${DB_PASSWORD}
       # JWT 配置
-      JWT_SECRET: ${JWT_SECRET}
+      JWT_SECRET: ${JWT_SECRET:-}
       JWT_EXPIRATION: ${JWT_EXPIRATION:-86400000}
       JWT_REFRESH_EXPIRATION: ${JWT_REFRESH_EXPIRATION:-604800000}
       # 服务配置
@@ -104,6 +104,7 @@ services:
       - "127.0.0.1:8825:8825"
     volumes:
       # 持久化上传文件与相册媒体（两个目录都必须保留，否则升级会丢图）
+      - app_data:/app/data
       - app_uploads:/app/uploads
       - app_gallery_media:/app/gallery-media
     networks:
@@ -161,6 +162,9 @@ networks:
 volumes:
   # MySQL 数据卷
   mysql_data:
+    driver: local
+  # 自动签名密钥和首次设置码
+  app_data:
     driver: local
   # 应用上传文件卷
   app_uploads:

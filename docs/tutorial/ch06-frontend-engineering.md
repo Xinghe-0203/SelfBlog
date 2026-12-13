@@ -551,14 +551,12 @@ Vite 支持多环境配置：
 .env.test           # 测试环境
 ```
 
-**SelfBlog 的环境变量：**
+SelfBlog 前端默认无需创建 `.env`。要更换本地开发代理地址或标题兜底，可在 `frontend/.env.local` 中设置以下选项。
 
 ```env
-# .env
+# .env.local
 VITE_APP_TITLE=个人博客
 VITE_API_TARGET=http://localhost:8825
-VITE_API_BASE_URL=/api
-VITE_APP_VERSION=2.0.25
 ```
 
 **在代码中使用：**
@@ -577,10 +575,8 @@ const mode = import.meta.env.MODE     // 当前模式
 /// <reference types="vite/client" />
 
 interface ImportMetaEnv {
-  readonly VITE_API_BASE_URL: string
   readonly VITE_API_TARGET?: string
-  readonly VITE_APP_TITLE: string
-  readonly VITE_APP_VERSION: string
+  readonly VITE_APP_TITLE?: string
 }
 
 interface ImportMeta {
@@ -1384,10 +1380,8 @@ declare module '*.vue' {
 }
 
 interface ImportMetaEnv {
-  readonly VITE_API_BASE_URL: string
   readonly VITE_API_TARGET?: string
-  readonly VITE_APP_TITLE: string
-  readonly VITE_APP_VERSION: string
+  readonly VITE_APP_TITLE?: string
 }
 
 interface ImportMeta {
@@ -2558,13 +2552,11 @@ npm run build
 
 ### 6.8.5 环境配置
 
-**开发环境（.env）：**
+开发环境可按需修改 `.env.local`。版本号由 Vite 从 `package.json` 读取。
 
 ```env
 VITE_APP_TITLE=个人博客
 VITE_API_TARGET=http://localhost:8825
-VITE_API_BASE_URL=/api
-VITE_APP_VERSION=2.0.25
 ```
 
 **生产环境：**

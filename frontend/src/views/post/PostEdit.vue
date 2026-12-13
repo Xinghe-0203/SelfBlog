@@ -551,6 +551,69 @@
 
       <!-- 侧边栏 -->
       <div class="editor-sidebar">
+        <!-- 发布设置：置顶 / 定时发布 / 历史版本 -->
+        <div class="sidebar-section glass">
+          <h3 class="sidebar-title">
+            <svg
+              width="14"
+              height="14"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+            >
+              <circle cx="12" cy="12" r="8.5" />
+              <path d="M12 7.5V12l3 2" />
+            </svg>
+            发布设置
+          </h3>
+          <p class="publish-state">
+            当前状态：<strong>{{ publishStateLabel }}</strong>
+            <span v-if="currentScheduledAtText" class="publish-state-time">
+              预定 {{ currentScheduledAtText }}
+            </span>
+          </p>
+          <label v-if="userStore.isAdmin" class="setting-row">
+            <input v-model="pinState" type="checkbox" data-action="toggle-pin" />
+            <span>置顶这篇文章<small>「最新」列表里排在最前；只有管理员可改</small></span>
+          </label>
+          <div v-if="postStatus !== 1" class="form-group schedule-group">
+            <label class="form-label" for="post-schedule-at">定时发布</label>
+            <input
+              id="post-schedule-at"
+              v-model="scheduledAtText"
+              type="datetime-local"
+              class="form-input"
+              data-action="schedule-input"
+            />
+            <button
+              class="btn btn-secondary btn-sm"
+              :disabled="publishing || saving"
+              data-action="schedule"
+              @click="schedulePublish"
+            >
+              {{ postStatus === 3 ? '改到新时间' : '定时发布' }}
+            </button>
+            <p class="char-hint">至少晚于当前时间 5 分钟；到点后由后台自动发布。</p>
+          </div>
+          <button
+            v-if="postStatus === 3"
+            class="btn btn-primary btn-sm"
+            data-action="publish-now"
+            @click="publishNowFromEditor"
+          >
+            立即发布
+          </button>
+          <button
+            v-if="editingPostId"
+            class="btn btn-ghost btn-sm"
+            data-action="open-history"
+            @click="openHistory"
+          >
+            历史版本
+          </button>
+        </div>
+
         <!-- 文章信息 -->
         <div class="sidebar-section glass">
           <h3 class="sidebar-title">
@@ -1023,6 +1086,66 @@
       </div>
     </div>
   </div>
+  <!-- 修订历史抽屉：每次保存前自动留一份旧版本 -->
+  <div v-if="showHistory" class="history-backdrop" @click.self="showHistory = false">
+    <section
+      class="history-panel glass"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="history-heading"
+    >
+      <header class="history-head">
+        <h3 id="history-heading">历史版本</h3>
+        <button
+          type="button"
+          class="btn btn-ghost btn-sm"
+          data-action="close-history"
+          @click="showHistory = false"
+        >
+          关闭
+        </button>
+      </header>
+      <p class="history-hint">
+        每次保存前自动留一份旧版本，最多保留最近 30
+        条。恢复前会把当前内容也存成一条，恢复错了还能回来。
+      </p>
+      <p v-if="revisionsLoading" class="history-state">正在加载历史版本…</p>
+      <p v-else-if="revisionsError" class="history-state history-state--error">
+        {{ revisionsError }}
+      </p>
+      <p v-else-if="revisions.length === 0" class="history-state">
+        还没有历史版本。第一次修改这篇文章时会留下当前内容。
+      </p>
+      <ul v-else class="history-list">
+        <li v-for="revision in revisions" :key="revision.id" class="history-item">
+          <div class="history-meta">
+            <strong>v{{ revision.revisionNo }}</strong>
+            <span>{{ formatDate(revision.createTime, 'YYYY-MM-DD HH:mm') }}</span>
+            <span v-if="revision.charCount">{{ revision.charCount }} 字</span>
+          </div>
+          <p class="history-title">{{ revision.title }}</p>
+          <div class="history-actions">
+            <button
+              type="button"
+              class="btn btn-secondary btn-xs"
+              :disabled="restoringRevisionId !== null"
+              @click="restoreRevisionFromHistory(revision)"
+            >
+              {{ restoringRevisionId === revision.id ? '恢复中…' : '恢复此版本' }}
+            </button>
+            <button
+              type="button"
+              class="btn btn-ghost btn-xs"
+              :disabled="restoringRevisionId !== null"
+              @click="deleteRevisionFromHistory(revision)"
+            >
+              删除
+            </button>
+          </div>
+        </li>
+      </ul>
+    </section>
+  </div>
   <ConfirmDialog />
 </template>
 
@@ -1038,15 +1161,18 @@ import { useLogger } from '../../utils/logger'
 import { toast } from '../../utils/toast'
 import { apiErrorMessage } from '../../utils/apiError'
 import { useConfirm } from '../../composables/useConfirm'
+import { useUserStore } from '../../stores/user'
 import { formatDate } from '../../utils'
 import { estimateReadMinutes } from '../../utils/reading'
 import { renderMarkdown, isInternalMarkdownHref, looksLikeLinkTarget } from '../../utils/markdown'
 import type { InlineWritingAction, LinkSuggestionVO } from '../../types/llm'
+import type { PostRevision } from '../../types/post'
 
 const route = useRoute()
 const router = useRouter()
 const logger = useLogger('PostEdit')
 const { confirm, ConfirmDialog } = useConfirm()
+const userStore = useUserStore()
 
 const form = reactive({ title: '', content: '', summary: '', category: '', coverImage: '' })
 const postInfo = reactive({ createTime: '', viewCount: 0, likeCount: 0 })
@@ -1068,11 +1194,18 @@ const saveStatus = ref('')
 const uploadingImage = ref(false)
 const uploadProgress = ref(0)
 const isLoading = ref(false)
+/**
+ * 是否置顶。必须声明在 postData 之前：savedSnapshot 在 setup 阶段就会调一次 postData()，
+ * 而管理员分支会立刻读它（声明在后会触发 TDZ：Cannot access before initialization）。
+ */
+const pinState = ref(false)
 function postData() {
   return {
     ...form,
     tagIds: selectedTags.value.flatMap((tag) => (tag.id === undefined ? [] : [tag.id])),
-    tagNames: selectedTags.value.map((tag) => tag.name)
+    tagNames: selectedTags.value.map((tag) => tag.name),
+    // 只有管理员能改置顶：非管理员带上这个字段会被后端直接拒绝（403），所以按角色省略。
+    ...(userStore.isAdmin ? { pinned: pinState.value } : {})
   }
 }
 // A completed request only saves its submitted snapshot, not subsequent edits.
@@ -1083,6 +1216,29 @@ const editingPostId = computed(() => {
   const id = Array.isArray(route.params.id) ? route.params.id[0] : route.params.id
   return id || publishedPostId.value
 })
+
+// ========== 发布设置（置顶 / 定时发布 / 历史版本） ==========
+/** 当前文章状态（0 待审 / 1 已发布 / 2 已驳回 / 3 定时中）；新建文章为 null */
+const postStatus = ref<number | null>(null)
+/** 定时发布输入框（datetime-local 的本地时间字符串） */
+const scheduledAtText = ref('')
+/** 已经生效的定时时间（展示用：YYYY-MM-DD HH:mm） */
+const currentScheduledAtText = ref('')
+
+const publishStateLabel = computed(() => {
+  if (postStatus.value === 1) return '已发布'
+  if (postStatus.value === 3) return '定时发布中'
+  if (postStatus.value === 2) return '已驳回（修改后可重新发布）'
+  if (postStatus.value === 0) return '待审核'
+  return '未发布（保存后才会出现在文章管理里）'
+})
+
+/** 修订历史抽屉 */
+const showHistory = ref(false)
+const revisions = ref<PostRevision[]>([])
+const revisionsLoading = ref(false)
+const revisionsError = ref('')
+const restoringRevisionId = ref<number | null>(null)
 let saveStatusTimer: ReturnType<typeof setTimeout> | undefined
 
 function acceptSavedSnapshot(snapshot: string) {
@@ -1740,6 +1896,11 @@ const fetchPost = async () => {
     postInfo.createTime = post.createTime || ''
     postInfo.viewCount = post.viewCount || 0
     postInfo.likeCount = post.likeCount || 0
+    pinState.value = Boolean(post.pinnedAt)
+    postStatus.value = typeof post.status === 'number' ? post.status : null
+    currentScheduledAtText.value = post.scheduledAt
+      ? formatDate(post.scheduledAt, 'YYYY-MM-DD HH:mm')
+      : ''
   } catch (err: unknown) {
     logger.error('fetch post error', { error: apiErrorMessage(err, 'unknown') })
     toast.error(apiErrorMessage(err, '加载文章失败'))
@@ -1836,6 +1997,7 @@ const publishPost = async () => {
       // The live API returns a numeric ID; retain compatibility with older object responses.
       const created = response.data as number | { id: number }
       publishedPostId.value = typeof created === 'number' ? created : created.id
+      postStatus.value = 1
       toast.success('文章发布成功')
     }
 
@@ -1866,6 +2028,177 @@ const autoSave = async () => {
   if (!dirty.value) return
   if (!form.title && !form.content) return
   await saveDraft(true)
+}
+
+// ========== 定时发布 ==========
+
+/**
+ * datetime-local 的值没有时区，按浏览器本地时区解析成绝对时间，再用 ISO（UTC）发给后端。
+ * 后端会把它换算成服务器本地时间存库（与 createTime 同一套约定）。
+ */
+function toIsoFromLocal(localValue: string): string {
+  return new Date(localValue).toISOString()
+}
+
+const schedulePublish = async () => {
+  if (publishing.value || saving.value || confirmingPublication.value) return
+  if (!form.title.trim()) {
+    toast.warning('请输入文章标题')
+    return
+  }
+  if (!form.content.trim()) {
+    toast.warning('请输入文章内容')
+    return
+  }
+  if (!form.category) {
+    toast.warning('请选择文章分类')
+    return
+  }
+  if (form.content.length > 300000) {
+    toast.warning('文章内容不能超过30万字符')
+    return
+  }
+  if (!scheduledAtText.value) {
+    toast.warning('请选择定时发布的时间')
+    return
+  }
+  const target = new Date(scheduledAtText.value)
+  if (Number.isNaN(target.getTime())) {
+    toast.warning('定时发布时间格式不正确')
+    return
+  }
+  // 后端同样会校验（至少晚 5 分钟）；这里先拦一次，省掉一次必然失败的请求
+  if (target.getTime() < Date.now() + 5 * 60 * 1000) {
+    toast.warning('定时发布时间至少要晚于当前时间 5 分钟')
+    return
+  }
+
+  confirmingPublication.value = true
+  try {
+    const ok = await confirm(
+      `确定定时发布吗？文章会在 ${formatDate(target, 'YYYY-MM-DD HH:mm')} 自动上线。`
+    )
+    if (!ok) return
+    confirmingPublication.value = false
+    publishing.value = true
+    const payload = { ...postData(), scheduledAt: toIsoFromLocal(scheduledAtText.value) }
+    const postId = editingPostId.value
+
+    if (postId) {
+      await postApi.updatePost(postId, payload)
+      toast.success('已更新定时发布时间')
+    } else {
+      const response = await postApi.createPost(payload)
+      const created = response.data as number | { id: number }
+      publishedPostId.value = typeof created === 'number' ? created : created.id
+      toast.success('已设为定时发布')
+    }
+
+    postStatus.value = 3
+    currentScheduledAtText.value = formatDate(target, 'YYYY-MM-DD HH:mm')
+    acceptSavedSnapshot(JSON.stringify(postData()))
+    if (currentDraftId.value) {
+      try {
+        await postApi.deleteDraft(currentDraftId.value)
+      } catch {
+        /* ignore */
+      }
+      currentDraftId.value = null
+    }
+  } catch (err: unknown) {
+    logger.error('schedule error', { error: apiErrorMessage(err, 'unknown') })
+    toast.error(apiErrorMessage(err, '定时发布失败'))
+  } finally {
+    publishing.value = false
+    confirmingPublication.value = false
+  }
+}
+
+/** 立即发布一篇定时中的文章，不再等到预定时间。 */
+const publishNowFromEditor = async () => {
+  const postId = editingPostId.value
+  if (!postId || publishing.value) return
+  const ok = await confirm('立即发布这篇定时中的文章吗？不再等到预定时间。')
+  if (!ok) return
+  publishing.value = true
+  try {
+    await postApi.publishNow(postId)
+    postStatus.value = 1
+    currentScheduledAtText.value = ''
+    toast.success('文章已立即发布')
+  } catch (err: unknown) {
+    logger.error('publish now error', { error: apiErrorMessage(err, 'unknown') })
+    toast.error(apiErrorMessage(err, '立即发布失败'))
+  } finally {
+    publishing.value = false
+  }
+}
+
+// ========== 修订历史 ==========
+
+const openHistory = async () => {
+  const postId = editingPostId.value
+  if (!postId) return
+  showHistory.value = true
+  revisionsLoading.value = true
+  revisionsError.value = ''
+  try {
+    const response = await postApi.listRevisions(postId)
+    revisions.value = response.data || []
+  } catch (err: unknown) {
+    logger.error('load revisions error', { error: apiErrorMessage(err, 'unknown') })
+    revisionsError.value = '历史版本暂时无法加载。'
+    revisions.value = []
+  } finally {
+    revisionsLoading.value = false
+  }
+}
+
+const restoreRevisionFromHistory = async (revision: PostRevision) => {
+  const postId = editingPostId.value
+  if (!postId || restoringRevisionId.value !== null) return
+  const ok = await confirm(
+    `确定把文章恢复到 v${revision.revisionNo} 吗？当前内容会先被存成一条新版本，恢复错了还能再回来。`,
+    '恢复历史版本'
+  )
+  if (!ok) return
+  restoringRevisionId.value = revision.id
+  try {
+    const response = await postApi.restoreRevision(postId, revision.id)
+    const restored = response.data
+    if (restored) {
+      form.title = restored.title || ''
+      form.content = restored.content || ''
+      form.summary = restored.summary || ''
+      form.category = restored.category || ''
+      form.coverImage = restored.coverImage || ''
+      selectedTags.value = restored.tags || []
+      postStatus.value = typeof restored.status === 'number' ? restored.status : postStatus.value
+    }
+    acceptSavedSnapshot(JSON.stringify(postData()))
+    toast.success(`已恢复到 v${revision.revisionNo}`)
+    showHistory.value = false
+  } catch (err: unknown) {
+    logger.error('restore revision error', { error: apiErrorMessage(err, 'unknown') })
+    toast.error(apiErrorMessage(err, '恢复历史版本失败'))
+  } finally {
+    restoringRevisionId.value = null
+  }
+}
+
+const deleteRevisionFromHistory = async (revision: PostRevision) => {
+  const postId = editingPostId.value
+  if (!postId) return
+  const ok = await confirm(`确定删除 v${revision.revisionNo} 这条历史版本吗？`, '删除历史版本')
+  if (!ok) return
+  try {
+    await postApi.deleteRevision(postId, revision.id)
+    revisions.value = revisions.value.filter((item) => item.id !== revision.id)
+    toast.success('已删除该历史版本')
+  } catch (err: unknown) {
+    logger.error('delete revision error', { error: apiErrorMessage(err, 'unknown') })
+    toast.error(apiErrorMessage(err, '删除历史版本失败'))
+  }
 }
 
 function handleBeforeUnload(e: BeforeUnloadEvent) {
@@ -2317,6 +2650,154 @@ onBeforeRouteLeave((_to, _from) => {
 /* 超过建议长度只提示、不阻止保存：搜索引擎会自己截断，作者仍应能看到真实字数。 */
 .char-hint[data-over='true'] {
   color: var(--warning);
+}
+
+/* ========== 发布设置 / 修订历史 ========== */
+
+.publish-state {
+  margin: 0 0 12px;
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+}
+
+.publish-state strong {
+  color: var(--text-primary);
+}
+
+.publish-state-time {
+  display: block;
+  margin-top: 4px;
+  /* 文字用 --warning-ink：色板色 --warning 压浅底过不了 AA（见 variables.css 注释） */
+  color: var(--warning-ink);
+}
+
+.setting-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-bottom: 12px;
+  font-size: var(--text-sm);
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.setting-row input[type='checkbox'] {
+  width: 16px;
+  height: 16px;
+  margin: 2px 0 0;
+  accent-color: var(--accent);
+}
+
+.setting-row small {
+  display: block;
+  margin-top: 2px;
+  font-size: var(--text-2xs);
+  color: var(--text-muted);
+}
+
+.schedule-group {
+  display: grid;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.schedule-group .char-hint {
+  text-align: left;
+  margin-top: 0;
+}
+
+.history-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-modal-backdrop);
+  display: flex;
+  justify-content: flex-end;
+  background: var(--scrim);
+}
+
+.history-panel {
+  position: relative;
+  z-index: var(--z-modal);
+  display: flex;
+  flex-direction: column;
+  width: min(440px, 100%);
+  height: 100%;
+  padding: 20px;
+  overflow-y: auto;
+  border-radius: 0;
+  box-shadow: var(--shadow-2xl);
+  color: var(--text-primary);
+}
+
+.history-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border-light);
+}
+
+.history-head h3 {
+  margin: 0;
+  font-size: var(--text-base);
+}
+
+.history-hint {
+  margin: 12px 0;
+  font-size: var(--text-2xs);
+  color: var(--text-muted);
+}
+
+.history-state {
+  margin: 12px 0;
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+}
+
+.history-state--error {
+  color: var(--error-ink);
+}
+
+.history-list {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.history-item {
+  padding: 12px;
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius);
+  background: var(--surface-primary);
+}
+
+.history-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: var(--text-2xs);
+  color: var(--text-muted);
+}
+
+.history-meta strong {
+  color: var(--accent);
+  font-size: var(--text-xs);
+}
+
+.history-title {
+  margin: 6px 0 10px;
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+.history-actions {
+  display: flex;
+  gap: 6px;
 }
 
 .form-input {

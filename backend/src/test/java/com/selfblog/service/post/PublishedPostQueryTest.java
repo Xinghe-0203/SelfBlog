@@ -51,6 +51,18 @@ class PublishedPostQueryTest {
         assertEquals(List.of(880001L, 880004L), queries.getPublishedMetadata(1, 2).getRecords().stream().map(p -> p.getId()).toList());
         assertEquals(List.of(880005L), queries.getPublishedMetadata(2, 2).getRecords().stream().map(p -> p.getId()).toList());
     }
+    @Test void randomPostOnlyPicksPublishedOnes() {
+        // 夹具里只有 880001 已发布：880002 是草稿、880003 已软删
+        for (int i = 0; i < 20; i++) {
+            var random = queries.getRandomPublishedPost();
+            assertEquals(880001L, random.getId());
+            assertNotNull(random.getTitle());
+        }
+    }
+    @Test void randomPostWithoutAnyPublishedPostIs404() {
+        jdbc.update("UPDATE blog_post SET status = 0");
+        assertEquals(404, assertThrows(BusinessException.class, () -> queries.getRandomPublishedPost()).getCode());
+    }
     @Test void rejectsUnboundedOrInvalidMetadataQueries() {
         assertThrows(IllegalArgumentException.class, () -> queries.getPublishedMetadata(0, 1000));
         assertThrows(IllegalArgumentException.class, () -> queries.getPublishedMetadata(1, 1001));

@@ -246,6 +246,7 @@ public class SecurityConfig {
             .authorizeHttpRequests(authorize -> {
                 authorize.requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
                         .requestMatchers("/error", "/error/**").permitAll()
+                        .requestMatchers(HttpMethod.GET, "/api/user/setup-required", "/user/setup-required").permitAll()
                         // Let disabled registration handlers return their explicit 403 response,
                         // rather than converting anonymous denials to the authentication entry point's 401.
                         .requestMatchers("/api/user/register", "/api/auth/register/**", "/user/register", "/auth/register/**").permitAll()
@@ -267,6 +268,8 @@ public class SecurityConfig {
                         // 全站归档（精简字段）。字面量段落比 {id} 更具体，MVC 路由总是先命中
                         // 字面量映射，这里只需保证安全层放行；声明放 {id} 规则之后语义不变。
                         .requestMatchers(HttpMethod.GET, "/api/post/archives", "/post/archives").permitAll()
+                        // 「随便看看」：随机取一篇已发布文章，公开只读
+                        .requestMatchers(HttpMethod.GET, "/api/post/random", "/post/random").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/post/list", "/post/list").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/post/search/**", "/post/search/**").permitAll()
                         .requestMatchers(HttpMethod.PUT, "/api/post/{id}/view", "/post/{id}/view").permitAll()
@@ -287,7 +290,7 @@ public class SecurityConfig {
                     // /favicon.svg 同理：它是 index.html 的默认图标兜底；
                     // /seo-reading.css 是服务端阅读 HTML 的局部样式。
                     authorize.requestMatchers("/", "/index.html", "/assets/**", "/favicon.ico", "/favicon.svg", "/seo-reading.css",
-                            "/robots.txt", "/feed.xml", "/atom.xml", "/sitemap.xml", "/sitemap-site.xml", "/sitemap-*.xml",
+                            "/robots.txt", "/feed.xml", "/atom.xml", "/feed.json", "/sitemap.xml", "/sitemap-site.xml", "/sitemap-*.xml",
                             "/{path:^(?!api$|assets$|uploads$|actuator$|v3$|swagger-ui$|doc\\.html$)[^\\.]*$}",
                             "/{path:^(?!api$|assets$|uploads$|actuator$|v3$|swagger-ui$|doc\\.html$)[^\\.]*$}/**").permitAll();
                 }

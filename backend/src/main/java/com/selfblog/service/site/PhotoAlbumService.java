@@ -25,5 +25,23 @@ public interface PhotoAlbumService {
      * <p>只改 caption，不动文件与排序；照片必须属于该相册，否则 404。</p>
      */
     void updatePhotoCaption(Long albumId, Long photoId, String caption);
+
+    /**
+     * 把某张照片设为相册封面。照片必须属于该相册（否则 404）。
+     * 未设置封面时，展示逻辑一直回落到「第一张照片」。
+     */
+    void setCover(Long albumId, Long photoId);
+
+    /** 清除自定义封面，回落到「第一张照片」。 */
+    void clearCover(Long albumId);
+
+    /**
+     * 按给定顺序重排相册内的照片（{@code photoIds} 必须恰好是该相册<b>全部</b>照片的 ID）。
+     *
+     * <p>用「整份顺序」而不是「前移/后移单张」：后者需要客户端与服务器对同一份快照做增量，
+     * 并发或漏发都会把顺序改成半截；整份顺序是幂等的，前端把当前列表调整后整份提交即可。</p>
+     */
+    void reorderPhotos(Long albumId, List<Long> photoIds);
+
     AlbumImage getImage(Long photoId, String accessToken);
 }

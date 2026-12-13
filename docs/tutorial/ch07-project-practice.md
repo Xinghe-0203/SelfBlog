@@ -120,7 +120,7 @@ cd backend
 .\mvnw.cmd test "-Dskip.npm=true" "-Dskip.installnodenpm=true"
 ```
 
-PowerShell 里 `-D` 参数要加引号，否则会被解析错。带上开关后，588 个后端测试约 1 分钟跑完（H2 内存库，`DB_TYPE` 留空时自动启用）。
+PowerShell 里 `-D` 参数要加引号，否则会被解析错。带上这两个开关可跳过前端构建。测试环境中不设置 `DB_TYPE` 时使用 H2 内存库。
 
 只跑一个测试类的某个方法：
 
@@ -130,12 +130,7 @@ PowerShell 里 `-D` 参数要加引号，否则会被解析错。带上开关后
 
 ### 7.2.3 启动后端
 
-先把 `backend/.env.example` 复制为 `backend/.env`，填两个必填项：
-
-```properties
-JWT_SECRET=this-is-a-very-long-random-secret-key-at-least-32-chars
-ADMIN_PASSWORD=change-me-to-a-strong-password-12plus
-```
+默认 SQLite 启动不需要 `.env`。签名密钥自动保存在 `data/.selfblog/jwt.key`，请随数据库一起备份。首次打开 `/admin` 时，使用 `data/.selfblog/setup-code.txt` 中的设置码创建密码。旧站可沿用原来的 `JWT_SECRET`，自动部署也可预设 `ADMIN_PASSWORD`。
 
 注意 `.env` 由 `config/DotenvConfig.java` 用 **Java `Properties` 语法**解析，不是 shell dotenv——**值不要加引号**，引号会成为值的一部分。查找顺序是「工作目录 → 用户主目录」，文件里的值会注册为 JVM property，优先级**高于**系统环境变量。
 
@@ -185,10 +180,10 @@ npm ci
 
 ### 7.2.5 验证基线
 
-动手改代码前后，都用这组基线对照（2026-10-17 实测）：
+2026-12-13 在本地运行的结果如下。最新要求以根目录 `AGENTS.md` 和 CI 配置为准。
 
-- 后端：588 tests / 0 failures（日志里大量 `[PERF] ... error:` 是 `PerformanceMonitoringAspect` 记录的**正常负例断言**，不是失败）
-- 前端：43 个测试文件 / 400 tests 全绿，外加 `lint:check`、`format:check`、`type-check`、`test:deployment`（27/27）、`build` 五道闸门
+- 后端：1623 tests / 0 failures（日志里大量 `[PERF] ... error:` 是 `PerformanceMonitoringAspect` 记录的**正常负例断言**，不是失败）
+- 前端：66 个测试文件 / 691 tests 全绿，外加 `lint:check`、`format:check`、`type-check`、`test:deployment`（33/33）、`build` 五道闸门
 
 CI 的四个 job 全部真实执行：backend（H2 全套）、frontend（Node 24.15.0 全闸门）、mysql（真实 MySQL 8 从 `schema-fresh-install.sql` 初始化后跑全套）、docker（仓库根上下文构建镜像 → SQLite 起容器 → 等 `/actuator/health` → grep 服务端首页 HTML 含 `seo-reading`）。
 
@@ -200,11 +195,11 @@ CI 的四个 job 全部真实执行：backend（H2 全套）、frontend（Node 2
 
 | DB_TYPE | 用途 | 行为 |
 |---------|------|------|
-| `sqlite`（默认） | 开发 / 单机部署 | `jdbc:sqlite:campus_blog.db`，Hikari **池大小 1**（SQLite 单写者），启动自动执行 `schema-sqlite.sql`（`CREATE TABLE IF NOT EXISTS`，不迁移既有文件） |
-| （留空） | 测试 | 走 `src/test/resources/application.yml` + H2 内存库 + `schema.sql` |
+| `sqlite`（默认） | 开发 / 单机部署 | `jdbc:sqlite:campus_blog.db`，Hikari 池大小 5，启动执行 `schema-sqlite.sql`，随后运行版本迁移 |
+| 不设置 | 测试 | 走 `src/test/resources/application.yml` + H2 内存库 + `schema.sql` |
 | `mysql` | 生产可选 | 由 `schema-fresh-install.sql` 初始化，CI 有真实 MySQL 8 的验证 job |
 
-为什么 SQLite 要把 Hikari 池限制为 1？SQLite 的并发写模型是**全库单写者**，连接池开大了反而会收到 `database is locked` 错误。单人博客的写频率极低（作者发文章、访客计数），池 1 完全够用，还天然串行化了写冲突。这是「按数据库特性裁剪连接池」的教科书案例。
+SQLite 在 WAL 模式下支持并发读取，写入仍需串行。`DatabaseConfig` 建立 5 条连接供并发请求使用，为每条连接设置 `busy_timeout` 等参数，避免多次读取排在同一条连接后面。
 
 ### 7.3.2 两张世界观的表：历史社区表与个人博客表
 
@@ -652,7 +647,7 @@ api.interceptors.request.use((config) => {
 });
 ```
 
-每个请求带四件行李。注意 `baseURL` 是**硬编码的 `'/api'`**——代码里没有任何地方读 `VITE_API_BASE_URL`，那个环境变量只是保留位。同源路径的巧妙之处：开发期靠 Vite 代理、生产期靠 JAR 同源自带或 Vercel 反代重写，**前端代码零改动**。
+每个请求带四件行李。注意 `baseURL` 是**硬编码的 `'/api'`**——代码里没有任何地方读 `VITE_API_BASE_URL`，示例与类型声明已移除这个键。同源路径的巧妙之处：开发期靠 Vite 代理、生产期靠 JAR 同源自带或 Vercel 反代重写，**前端代码零改动**。
 
 ### 7.6.4 环节四：后端过滤器解析
 
@@ -1089,7 +1084,7 @@ public class SeoController {
 
 ### 7.11.1 后端切片测试的两个铁律
 
-SelfBlog 后端 588 个测试里，Controller 层大量使用 `@WebMvcTest` 切片。第一个铁律：**必须 `@MockBean JwtUtils`**。
+SelfBlog 后端测试里，Controller 层大量使用 `@WebMvcTest` 切片。第一个铁律：**必须 `@MockBean JwtUtils`**。
 
 ```java
 // src/test/java/com/selfblog/controller/BlogPostControllerTest.java
@@ -1182,7 +1177,7 @@ rafQueue.forEach((cb) => cb(performance.now())); rafQueue.length = 0;
 
 ### 7.11.3 部署契约也是测试
 
-`npm run test:deployment`（node:test，27 项）把部署配置本身当测试对象：Vercel 代理生成器的输出结构、Docker/Compose 文件的源契约（构建上下文、卷挂载、健康检查）都在断言之列。思想：**部署配置和代码一样会腐化，也一样可以用测试钉住**。每次修 bug 先补一个能复现它的测试，再修到绿——588/400 两个基线就是这么维护下来的。
+`npm run test:deployment`（node:test）把部署配置本身当测试对象：Vercel 代理生成器的输出结构、Docker/Compose 文件的源契约（构建上下文、卷挂载、健康检查）都在断言之列。思想：**部署配置和代码一样会腐化，也一样可以用测试钉住**。每次修 bug 先补一个能复现它的测试，再修到绿。
 
 ## 7.12 部署
 
@@ -1197,11 +1192,12 @@ services:
     build:
       context: ..               # ★ 上下文是仓库根，不是 backend/
       dockerfile: backend/Dockerfile
-    env_file: .env
+    env_file:
+      - path: .env
+        required: false
     environment:
       DB_TYPE: sqlite
       DB_URL_SQLITE: jdbc:sqlite:/app/data/campus_blog.db   # 库文件进卷
-      JWT_SECRET: ${JWT_SECRET}
       SPRING_PROFILES_ACTIVE: prod
     ports:
       - "127.0.0.1:8825:8825"
@@ -1352,7 +1348,7 @@ void estimateReadingMinutes_Blank_ReturnsAtLeastOne() {
 // 断言渲染出「约 3 分钟」；readingMinutes 为 0 时回退本地估算。
 ```
 
-全绿后跑全套闸门：后端 `mvnw test`（带两个 skip 标志，保持 588+ 全过），前端 `lint:check / format:check / type-check / test:run / build` 五道。任何一项红了都不算完成。
+全绿后跑全套闸门：后端 `mvnw test`（带两个 skip 标志），前端 `lint:check / format:check / type-check / test:run / test:deployment / build` 六道。任何一项红了都不算完成。
 
 ### 第 8 步：文档与 CHANGELOG
 
@@ -1424,8 +1420,8 @@ v1 的 `campus_blog` 是标准多用户社区：注册、登录、关注、校�
 目标不是理解，是**获得一个可反复重置的验证环境**——之后每学一个点都在这里验证。
 
 1. 装 JDK 21（`JAVA_HOME` 指向它），确认 `backend\mvnw.cmd -v` 能报 Maven 3.9.x
-2. 复制 `backend/.env.example` 为 `backend/.env`，填 `JWT_SECRET`（≥32 位）与 `ADMIN_PASSWORD`（≥12 位）
-3. 跑后端测试：`backend\mvnw.cmd test "-Dskip.npm=true" "-Dskip.installnodenpm=true"`——588 个测试全绿，说明环境无恙；**这两个 skip 参数以后每次都要带**，否则 Maven 会顺手重建前端
+2. 准备可写的启动目录。默认 SQLite 无需 `.env`，原有站点保留数据库和密钥。
+3. 跑后端测试：`backend\mvnw.cmd test "-Dskip.npm=true" "-Dskip.installnodenpm=true"`，确认测试全部通过；**这两个 skip 参数以后每次都要带**，否则 Maven 会顺手重建前端
 4. 起后端（`mvnw.cmd spring-boot:run` 带同样双参数），确认 `http://localhost:8825/actuator/health` 返回 UP
 5. 起前端：cd frontend 后**直接调 `./node_modules/.bin/vite`**（本机 npm run 可能因 PATH 引号问题全挂，见附录 D），打开 http://localhost:3000
 
@@ -1451,7 +1447,7 @@ v1 的 `campus_blog` 是标准多用户社区：注册、登录、关注、校�
 2. 改库：SQLite 手动 `ALTER TABLE` + 三份 schema 同步（`schema-sqlite.sql` / `schema-fresh-install.sql` / `migration-selfblog.sql`），理解为什么同一字段要写三处
 3. 改后端：Entity 加字段 → 让 MetaObjectHandler 或业务代码填充 → VO 透出
 4. 改前端：`types/` 加类型 → api 层 → 列表组件展示
-5. **跑全部门禁**：后端 588 测试、前端 lint/format/type-check/43 文件 400 测试/build
+5. **跑全部门禁**：后端全量测试、前端 lint/format/type-check/test:run/test:deployment/build
 6. **更新文档**：CHANGELOG.md 顶部追加「未发布」条目（含影响文件表）+ 受影响 README
 
 这个练习的价值：一次走完「库 → 后端 → 前端 → 测试 → 文档」全流程，之后接任何任务都是它的变体。

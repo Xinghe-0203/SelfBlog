@@ -1,6 +1,15 @@
 package com.selfblog.config.db;
 
 import com.selfblog.entity.SysUser;
+import com.selfblog.common.exception.BusinessException;
+import com.selfblog.config.LocalSecrets;
+import com.selfblog.dto.auth.UserLoginRequest;
+import com.selfblog.service.auth.SysUserService;
+import org.junit.jupiter.api.io.TempDir;
+import org.springframework.boot.test.mock.mockito.MockBean;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
 import com.selfblog.mapper.SysUserMapper;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -16,6 +25,8 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -51,6 +62,12 @@ class DataInitializerIdempotencyTest {
 
     @Autowired
     private DataInitializer dataInitializer;
+
+    @Autowired
+    private SysUserService userService;
+
+    @MockBean
+    private LocalSecrets secrets;
 
     @Autowired
     private SysUserMapper sysUserMapper;
@@ -89,6 +106,69 @@ class DataInitializerIdempotencyTest {
         assertEquals(0, isDeleted(), "重启后该行应被恢复为未删除");
         assertEquals(1, rowCount(), "不得插入重复行");
         assertEquals(passwordBefore, password(), "恢复被软删除账户时不得重置作者密码");
+    }
+
+    @Test
+    void firstSetupRequiresCodeAndCannotBeReplayed(@TempDir Path directory) throws Exception {
+        LocalSecrets local = new LocalSecrets(directory);
+        DataInitializer init = newInitializer(sysUserMapper);
+        ReflectionTestUtils.setField(init, "secrets", local);
+        ReflectionTestUtils.setField(init, "adminPassword", "");
+        init.run();
+        String pending = password();
+        assertTrue(userService.isSetupRequired());
+        String code = Files.readString(directory.resolve("setup-code.txt"));
+        assertFalse(pending.contains(code));
+        init.run();
+        assertEquals(pending, password());
+        UserLoginRequest request = new UserLoginRequest();
+        request.setUsername(ADMIN_USERNAME);
+        request.setPassword(code);
+        assertThrows(BusinessException.class, () -> userService.login(request));
+        request.setSetupCode("0".repeat(32));
+        request.setPassword(ADMIN_PASSWORD);
+        assertThrows(BusinessException.class, () -> userService.login(request));
+        request.setSetupCode(code);
+        request.setPassword("weakpassword");
+        assertThrows(BusinessException.class, () -> userService.login(request));
+        assertEquals(pending, password());
+        request.setPassword(ADMIN_PASSWORD);
+        assertNotNull(userService.login(request).getToken());
+        verify(secrets).removeCode();
+        assertFalse(userService.isSetupRequired());
+        String hash = password();
+        request.setPassword("Different-new-password-7");
+        assertThrows(BusinessException.class, () -> userService.login(request));
+        assertEquals(0, sysUserMapper.updatePasswordIfUnchanged(userId(), pending, "stale"));
+        init.run();
+        assertEquals(hash, password());
+        request.setSetupCode(null);
+        request.setPassword(ADMIN_PASSWORD);
+        assertNotNull(userService.login(request).getToken());
+    }
+
+    @Test
+    void removingCustomUsernameDoesNotCreateAnotherAdmin() {
+        dataInitializer.run();
+        DataInitializer init = newInitializer(sysUserMapper);
+        ReflectionTestUtils.setField(init, "adminUsername", "different-admin");
+        init.run();
+        assertEquals(1, jdbcTemplate.queryForObject("SELECT COUNT(*) FROM sys_user", Integer.class));
+    }
+
+    @Test
+    void seedPasswordMustFitTheLoginRequest() {
+        DataInitializer initializer = newInitializer(sysUserMapper);
+        ReflectionTestUtils.setField(initializer, "adminPassword", "p".repeat(51));
+        assertThrows(IllegalStateException.class, initializer::run);
+        assertEquals(0, rowCount());
+        ReflectionTestUtils.setField(initializer, "adminPassword", "p".repeat(50));
+        initializer.run();
+        assertEquals(1, rowCount());
+        String original = password();
+        ReflectionTestUtils.setField(initializer, "adminPassword", "p".repeat(51));
+        initializer.run();
+        assertEquals(original, password());
     }
 
     @Test

@@ -58,6 +58,9 @@ public class PostListResponse {
     @Schema(description = "创建时间")
     private LocalDateTime createTime;
 
+    @Schema(description = "置顶时间；null=未置顶（列表据此显示「置顶」标记）")
+    private LocalDateTime pinnedAt;
+
     @Schema(description = "标签列表")
     private List<TagVO> tags;
 

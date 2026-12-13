@@ -16,11 +16,13 @@ CREATE TABLE IF NOT EXISTS `visitor_event` (
     `user_agent` VARCHAR(500) DEFAULT NULL,
     `page_path` VARCHAR(255) NOT NULL,
     `referrer` VARCHAR(500) DEFAULT NULL,
+    `referrer_host` VARCHAR(255) DEFAULT NULL COMMENT '来源域名（去掉 www.；直接访问/站内跳转为 NULL）',
     `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (`id`),
     INDEX `idx_visitor_event_time` (`create_time`),
     INDEX `idx_visitor_event_visitor_time` (`visitor_hash`, `create_time`),
-    INDEX `idx_visitor_event_path_time` (`page_path`, `create_time`)
+    INDEX `idx_visitor_event_path_time` (`page_path`, `create_time`),
+    INDEX `idx_visitor_event_host_time` (`referrer_host`, `create_time`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='匿名访客访问记录';
 
 CREATE TABLE IF NOT EXISTS `anonymous_post_like` (
@@ -41,9 +43,12 @@ CREATE TABLE IF NOT EXISTS `guest_comment` (
     `nickname` VARCHAR(80) NOT NULL,
     `content` TEXT NOT NULL,
     `status` TINYINT DEFAULT 1,
+    `parent_id` BIGINT DEFAULT NULL COMMENT '父评论ID；NULL=顶层留言，有值=对某条留言的回复',
+    `is_author` TINYINT(1) DEFAULT 0 COMMENT '是否站长的回复：1=作者回复',
     `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (`id`),
-    INDEX `idx_guest_comment_post` (`post_id`, `status`, `create_time`)
+    INDEX `idx_guest_comment_post` (`post_id`, `status`, `create_time`),
+    INDEX `idx_guest_comment_parent` (`parent_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='访客文章评论';
 
 CREATE TABLE IF NOT EXISTS `photo_album` (
@@ -86,3 +91,44 @@ CREATE TABLE IF NOT EXISTS `post_seo` (
     PRIMARY KEY (`post_id`),
     INDEX `idx_post_seo_generated_at` (`generated_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='文章 SEO 元数据';
+
+-- 回收站快照：文章软删除时会清零五个计数并软删关联行，这里记下删除瞬间的原值，恢复时原样放回。
+CREATE TABLE IF NOT EXISTS `post_trash_meta` (
+    `post_id` BIGINT NOT NULL,
+    `deleted_by` BIGINT DEFAULT NULL,
+    `deleted_at` DATETIME NOT NULL,
+    `view_count` BIGINT DEFAULT 0,
+    `like_count` INT DEFAULT 0,
+    `comment_count` INT DEFAULT 0,
+    `collect_count` INT DEFAULT 0,
+    `share_count` INT DEFAULT 0,
+    `topic_ids` JSON DEFAULT NULL,
+    `tag_ids` VARCHAR(4000) DEFAULT NULL,
+    `comment_ids` LONGTEXT,
+    `like_ids` LONGTEXT,
+    `collect_ids` LONGTEXT,
+    PRIMARY KEY (`post_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='回收站快照';
+
+-- 修订历史：每次保存文章前，把「改之前的样子」存一份（每篇文章只保留最近若干条）。
+CREATE TABLE IF NOT EXISTS `post_revision` (
+    `id` BIGINT NOT NULL AUTO_INCREMENT,
+    `post_id` BIGINT NOT NULL,
+    `revision_no` INT NOT NULL,
+    `title` VARCHAR(200) NOT NULL,
+    `content` LONGTEXT NOT NULL,
+    `summary` VARCHAR(500) DEFAULT NULL,
+    `category` VARCHAR(50) DEFAULT NULL,
+    `cover_url` VARCHAR(500) DEFAULT NULL,
+    `topic_ids` JSON DEFAULT NULL,
+    `tag_ids` VARCHAR(4000) DEFAULT NULL,
+    `content_hash` CHAR(64) NOT NULL,
+    `char_count` INT DEFAULT 0,
+    `created_by` BIGINT DEFAULT NULL,
+    `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `uk_post_revision_no` (`post_id`, `revision_no`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='文章修订历史';
+
+-- Adding a column to an existing table (e.g. blog_post.pinned_at / scheduled_at) is NOT done here:
+-- the application runs SchemaMigrator at startup and adds missing columns itself (schema_migration table).

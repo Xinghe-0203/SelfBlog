@@ -17,14 +17,23 @@
         </span>
       </header>
 
-      <div class="auth-header">
-        <h1>登录后台</h1>
-        <p>仅作者管理员可以登录；访客无需登录即可阅读文章。</p>
+      <div v-if="checking" class="auth-header" role="status">正在检查账号状态…</div>
+      <div v-else-if="checkFailed" class="auth-header">
+        <p role="alert">无法获取登录状态，请检查网络连接。</p>
+        <button class="btn-primary" type="button" @click="checkSetup">重新检查</button>
       </div>
 
-      <form class="auth-form" novalidate @submit.prevent="handleLogin">
+      <form v-else class="auth-form" novalidate @submit.prevent="handleLogin">
+        <div class="auth-header">
+          <h1>{{ setup ? '设置管理员密码' : '登录后台' }}</h1>
+          <p v-if="setup">首次使用，请从服务器启动目录下的文件中复制一次性设置码。</p>
+          <p v-else>仅作者管理员可以登录，访客无需登录即可阅读文章。</p>
+          <code v-if="setup" class="setup-path">data/.selfblog/setup-code.txt</code>
+        </div>
         <div class="form-field">
-          <label class="form-label" for="login-account">用户名 / 邮箱</label>
+          <label class="form-label" for="login-account">{{
+            setup ? '管理员用户名' : '用户名 / 邮箱'
+          }}</label>
           <input
             id="login-account"
             v-model="form.account"
@@ -36,18 +45,31 @@
           />
         </div>
 
+        <div v-if="setup" class="form-field">
+          <label class="form-label" for="setup-code">一次性设置码</label>
+          <input
+            id="setup-code"
+            v-model.trim="form.setupCode"
+            type="password"
+            class="form-input"
+            autocomplete="one-time-code"
+            placeholder="粘贴文件中的 32 位设置码"
+            required
+          />
+        </div>
         <div class="form-field">
-          <label class="form-label" for="login-password">密码</label>
+          <label class="form-label" for="login-password">{{ setup ? '新密码' : '密码' }}</label>
           <div class="input-wrap">
             <input
               id="login-password"
               v-model="form.password"
               :type="showPassword ? 'text' : 'password'"
               class="form-input form-input--password"
-              placeholder="请输入密码"
-              autocomplete="current-password"
+              :placeholder="setup ? '设置 12 至 50 个字符的密码' : '请输入密码'"
+              :autocomplete="setup ? 'new-password' : 'current-password'"
               required
-              minlength="8"
+              :minlength="setup ? 12 : 8"
+              :aria-describedby="setup ? 'password-hint' : undefined"
             />
             <button
               type="button"
@@ -59,9 +81,25 @@
               <Icon :name="showPassword ? 'eye-off' : 'eye'" :size="17" />
             </button>
           </div>
+          <span v-if="setup" id="password-hint" class="link-subtle"
+            >大写字母、小写字母、数字和符号中至少使用三种。</span
+          >
         </div>
 
-        <div class="form-row">
+        <div v-if="setup" class="form-field">
+          <label class="form-label" for="confirm-password">确认新密码</label>
+          <input
+            id="confirm-password"
+            v-model="form.confirm"
+            :type="showPassword ? 'text' : 'password'"
+            class="form-input"
+            autocomplete="new-password"
+            placeholder="再次输入新密码"
+            required
+          />
+        </div>
+
+        <div v-else class="form-row">
           <label class="check-label">
             <input v-model="form.remember" type="checkbox" class="check-input" />
             <span class="check-text">记住我</span>
@@ -71,9 +109,10 @@
 
         <button type="submit" class="btn-primary" :disabled="loading" :aria-busy="loading">
           <span v-if="loading" class="btn-loading"
-            ><span class="spinner" aria-hidden="true"></span>登录中…</span
+            ><span class="spinner" aria-hidden="true"></span
+            >{{ setup ? '设置中…' : '登录中…' }}</span
           >
-          <span v-else>登录</span>
+          <span v-else>{{ setup ? '设置密码并登录' : '登录' }}</span>
         </button>
       </form>
     </div>
@@ -81,7 +120,8 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive } from 'vue'
+import { ref, reactive, onMounted } from 'vue'
+import { userApi } from '@/api/user'
 import { useRouter, useRoute } from 'vue-router'
 import { useUserStore } from '../../stores/user'
 import { useSiteStore } from '../../stores/site'
@@ -99,18 +139,41 @@ const logger = useLogger('Login')
 
 const loading = ref(false)
 const showPassword = ref(false)
+const setup = ref(false)
+const checking = ref(true)
+const checkFailed = ref(false)
 
 const form = reactive({
   account: '',
+  setupCode: '',
+  confirm: '',
   password: '',
   remember: false
 })
+
+async function checkSetup() {
+  checking.value = true
+  checkFailed.value = false
+  try {
+    const result = await userApi.setupRequired()
+    if (typeof result.data !== 'boolean') throw new Error('账号状态无效')
+    setup.value = result.data
+    if (setup.value) form.account = 'admin'
+  } catch {
+    checkFailed.value = true
+  } finally {
+    checking.value = false
+  }
+}
+
+onMounted(checkSetup)
 
 const isEmail = (str: string) => {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(str)
 }
 
 const handleLogin = async () => {
+  if (loading.value || checking.value || checkFailed.value) return
   if (!form.account || !form.password) {
     toast.error('请输入用户名/邮箱和密码')
     return
@@ -124,8 +187,16 @@ const handleLogin = async () => {
     return
   }
 
-  if (form.password.length < 8) {
-    toast.error('密码长度至少8位')
+  if (setup.value && !/^[0-9a-f]{32}$/.test(form.setupCode)) {
+    toast.error('请复制完整的 32 位设置码')
+    return
+  }
+  if (form.password.length < (setup.value ? 12 : 8) || form.password.length > 50) {
+    toast.error(setup.value ? '新密码应为 12 至 50 个字符' : '密码应为 8 至 50 个字符')
+    return
+  }
+  if (setup.value && form.password !== form.confirm) {
+    toast.error('两次输入的密码不一致')
     return
   }
 
@@ -138,6 +209,7 @@ const handleLogin = async () => {
       remember: form.remember
     }
 
+    if (setup.value) loginData.setupCode = form.setupCode
     if (accountIsEmail) {
       loginData.email = accountTrimmed
     } else {
@@ -147,6 +219,7 @@ const handleLogin = async () => {
     const result = await userStore.login(loginData)
 
     if (result.success) {
+      if (setup.value) toast.success('管理员密码已设置')
       logger.info('Login successful')
       // 只放行已注册的后台路由：`?redirect=` 来自 URL，不能只看前缀
       const safeRedirect = resolveAdminRedirect(
@@ -237,7 +310,19 @@ const handleLogin = async () => {
 }
 
 .auth-header {
-  margin-block: 24px 22px;
+  margin-block: 24px 4px;
+}
+
+.setup-path {
+  display: block;
+  margin-top: 10px;
+  padding: 8px 10px;
+  border-radius: var(--radius);
+  background: var(--accent-light);
+  color: var(--accent);
+  font-size: var(--text-xs);
+  overflow-wrap: anywhere;
+  user-select: all;
 }
 
 .auth-header h1 {

@@ -83,6 +83,7 @@ public class VisitorServiceImpl implements VisitorService {
         event.setUserAgent(trimTo(httpRequest.getHeader("User-Agent"), 500));
         event.setPagePath(pagePath);
         event.setReferrer(cleanReferrer(request.getReferrer()));
+        event.setReferrerHost(cleanReferrerHost(request.getReferrer(), httpRequest));
         visitorMapper.insert(event);
     }
 
@@ -105,6 +106,7 @@ public class VisitorServiceImpl implements VisitorService {
 
         summary.setDaily(buildDailyStatistics(today));
         summary.setTopPages(getTopPages());
+        summary.setTopSources(getTopSources());
         return summary;
     }
 
@@ -126,6 +128,7 @@ public class VisitorServiceImpl implements VisitorService {
             vo.setUserAgent(event.getUserAgent());
             vo.setPath(event.getPagePath());
             vo.setReferrer(event.getReferrer());
+            vo.setReferrerHost(event.getReferrerHost());
             vo.setTime(event.getCreateTime());
             return vo;
         }).collect(Collectors.toList()));
@@ -205,6 +208,52 @@ public class VisitorServiceImpl implements VisitorService {
             throw new BusinessException(400, "页面路径无效");
         }
         return value;
+    }
+
+    /** 近 30 天的来源域名 Top 8（聚合下推到数据库，与热门页面同一窗口约定）。 */
+    private List<VisitorSummaryVO.TopSource> getTopSources() {
+        LocalDateTime since = LocalDate.now().minusDays(30).atStartOfDay();
+        return visitorMapper.selectTopReferrerHosts(since).stream().map(row -> {
+            VisitorSummaryVO.TopSource item = new VisitorSummaryVO.TopSource();
+            item.setHost(row.getHost());
+            item.setViews(nvl(row.getViews()));
+            return item;
+        }).collect(Collectors.toList());
+    }
+
+    /**
+     * 从 Referer 里取「外部来源域名」：去掉 {@code www.}、统一小写；站内跳转（与本请求的
+     * 主机名或后台配置的站点域名一致）与直接访问一律记为 null。
+     *
+     * <p>与 {@link #cleanReferrer} 的区别：后者只留路径、用于「最近访问」明细（不暴露
+     * 外部域名）；这里单独保留域名，供作者看「读者从哪里来」。</p>
+     */
+    private String cleanReferrerHost(String value, HttpServletRequest request) {
+        if (value == null || value.isBlank()) return null;
+        try {
+            URI uri = URI.create(value.trim());
+            String host = uri.getHost();
+            if (host == null || host.isBlank()) return null;
+            host = host.toLowerCase(java.util.Locale.ROOT);
+            if (host.startsWith("www.")) host = host.substring(4);
+            if (isSiteHost(host, request)) return null;
+            return trimTo(host, 255);
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    /** 是否本站自己的主机名：请求主机名（代理场景由转发头归一）或后台配置的站点域名。 */
+    private boolean isSiteHost(String host, HttpServletRequest request) {
+        if (host.equalsIgnoreCase(request.getServerName())) return true;
+        String configured = settingsService.getSettings().getOrDefault("siteBaseUrl", "");
+        if (configured.isBlank()) return false;
+        try {
+            String configuredHost = URI.create(configured.trim()).getHost();
+            return configuredHost != null && host.equalsIgnoreCase(configuredHost);
+        } catch (Exception ignored) {
+            return false;
+        }
     }
 
     private String cleanReferrer(String value) {

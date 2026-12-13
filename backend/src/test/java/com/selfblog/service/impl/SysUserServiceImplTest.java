@@ -500,4 +500,22 @@ public class SysUserServiceImplTest {
         assertEquals(400, exception.getCode());
         assertTrue(exception.getMessage().contains("新密码长度至少为8位"));
     }
+
+    @Test
+    void profileImagesRespectColumnLimitsAndCoverCanBeCleared() {
+        Long id = createTestUser("profile_images", "admin").getId();
+        String avatar = "/" + "a".repeat(254);
+        String cover = "/" + "b".repeat(499);
+        sysUserService.updateAvatar(id, avatar);
+        sysUserService.updateCoverImage(id, cover);
+        assertEquals(cover, sysUserMapper.selectById(id).getCoverImage());
+        assertEquals(400, assertThrows(BusinessException.class,
+                () -> sysUserService.updateAvatar(id, avatar + "x")).getCode());
+        assertEquals(400, assertThrows(BusinessException.class,
+                () -> sysUserService.updateCoverImage(id, cover + "x")).getCode());
+        sysUserService.updateCoverImage(id, "");
+        SysUser saved = sysUserMapper.selectById(id);
+        assertNull(saved.getCoverImage());
+        assertEquals(avatar, saved.getAvatar());
+    }
 }

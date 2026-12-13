@@ -14,6 +14,7 @@ backend/uploads/
 backend/tmp/
 # Environment
 .env
+.selfblog/
 .env.local
 .env.*.local
 
@@ -68,7 +69,5 @@ frontend/dist/
 backend/logs/
 backend/uploads/
 
-# release/ 里的 fat JAR 是 68MB 的构建产物，曾经随源码提交（历史体积主要原因）。
-# 现在改为只提交 release/README.md（说明如何自己构建 / 如何校验）：
-#   需要制品时按 README 里的命令重新构建，不要把二进制塞进 Git 历史。
+# 发布包由源码构建，构建与校验步骤见 backend/DEPLOY.md。
 release/*.jar

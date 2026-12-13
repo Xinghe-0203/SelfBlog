@@ -17,7 +17,10 @@ vi.mock('@/api/gallery', () => ({
     deleteAlbum: vi.fn(),
     uploadPhotos: vi.fn(),
     deletePhoto: vi.fn(),
-    updatePhotoCaption: vi.fn()
+    updatePhotoCaption: vi.fn(),
+    setCover: vi.fn(),
+    clearCover: vi.fn(),
+    reorderPhotos: vi.fn()
   }
 }))
 vi.mock('@/api/llm', () => ({ llmApi: { imageAlt: vi.fn() } }))
@@ -57,10 +60,37 @@ beforeEach(() => {
   vi.mocked(galleryApi.updateAlbum).mockResolvedValue(response(undefined))
   vi.mocked(galleryApi.deletePhoto).mockResolvedValue(response(undefined))
   vi.mocked(galleryApi.updatePhotoCaption).mockResolvedValue(response(undefined))
+  vi.mocked(galleryApi.setCover).mockResolvedValue(response(undefined))
+  vi.mocked(galleryApi.reorderPhotos).mockResolvedValue(response(undefined))
 })
 
 afterEach(() => {
   vi.restoreAllMocks()
+})
+
+describe('album cover and photo order', () => {
+  it('sets a photo as the album cover and refreshes the list', async () => {
+    const wrapper = await setup()
+
+    await wrapper.findAll('[data-action="photo-set-cover"]')[1]!.trigger('click')
+    await flushPromises()
+
+    expect(galleryApi.setCover).toHaveBeenCalledWith(3, 8)
+    expect(galleryApi.getAdminAlbums).toHaveBeenCalledTimes(2)
+  })
+
+  it('moves a photo by submitting the whole reordered list', async () => {
+    const wrapper = await setup()
+
+    // 第一张后移：提交的是完整顺序 [8, 7]，而不是一份增量
+    await wrapper.findAll('[data-action="photo-move-right"]')[0]!.trigger('click')
+    await flushPromises()
+    expect(galleryApi.reorderPhotos).toHaveBeenCalledWith(3, [8, 7])
+
+    // 第一张不能再前移
+    const leftButtons = wrapper.findAll('[data-action="photo-move-left"]')
+    expect(leftButtons[0]!.attributes('disabled')).toBeDefined()
+  })
 })
 
 describe('album AI image descriptions', () => {

@@ -1,125 +1,68 @@
 # 单人博客部署指南
 
-生产环境推荐使用 **一个可执行 JAR + 一个 `.env`**。JAR 已内置 Vue 页面、Spring Boot API 和 SPA 路由回退；默认使用 SQLite 文件数据库和 Caffeine 进程内缓存。无需在运行服务器安装 Node.js、npm、MySQL 或 Redis。
+默认安装只需要 **一个可执行 JAR**，无需创建 `.env`。JAR 已内置 Vue 页面、Spring Boot API 和 SPA 路由回退；默认使用 SQLite 文件数据库和 Caffeine 进程内缓存。无需在运行服务器安装 Node.js、npm、MySQL 或 Redis。
 
-## 0. 先读这一节：部署后「页面没有样式 / 后台 503」只有一个原因
+## 0. 构建和校验
 
-`selfblog.jar` 是**唯一产物**，前端（Vue）必须已经构建并被拷进 jar 的 `BOOT-INF/classes/static/`。
-如果用的是下面任意一种方式产生的 jar，页面一定出问题：
-
-| 错误做法 | 现象 |
-|---|---|
-| IDE 里直接 Run `SelfBlogApplication` | 只加载 `target/classes`，没有 `static/assets` → `/assets/*.js|css` 全 404，`/` 走 SPA 回退但拿不到样式 |
-| `./mvnw package -DskipTests -Dskip.npm=true` 打包后拿去部署 | jar 里没有 `static/index.html` → `/` 与 `/admin` 返回 **503「页面暂时无法显示」**，`/api` 却正常 |
-| 从他人处拿到的 jar 只更新了后端 | 同上 |
-| 把 `frontend/dist` 清掉后打包（`copy-resources` 只增不删） | jar 里是**上一次**的前端产物，看起来正常但改了前端不生效 |
-
-**正确的构建只有一条命令**（在 `backend/` 下，不需要提前 `npm install`）：
+使用 JDK 21 和仓库内的 Maven Wrapper。首次构建需要联网。Windows 在 PowerShell 中将 `./mvnw` 换成 `.\mvnw.cmd`。
 
 ```bash
 cd backend
 ./mvnw clean package -DskipTests
+jar tf target/selfblog.jar | grep -E '^BOOT-INF/classes/static/(index.html|assets/.+\.(js|css))$'
 ```
 
-它依次做：安装锁定版本 Node（`target/frontend/node/`）→ `npm ci` → `npm run build`（产物进
-`frontend/dist`）→ 把 `frontend/dist` 拷进 jar 的 `static/` → 打出 `target/selfblog.jar`。
-`pom.xml` 里有构建期断言：**不跳前端时若 `frontend/dist/index.html` 缺失或 `assets/` 为空，构建直接失败**，
-不会再打出「API 正常但页面 503」的 jar。
+Maven 会安装项目锁定的 Node 和 npm，执行 `npm ci` 与 `npm run build`，再将 `frontend/dist` 嵌入 JAR。校验输出应同时包含 `index.html`、JavaScript 和 CSS。跳过 npm 时必须事先从同一份源码构建前端，过期的 `dist` 也会被打包。仅测试后端可使用 `./mvnw test -Dskip.npm=true -Dskip.installnodenpm=true`。
 
-`-Dskip.npm=true -Dskip.installnodenpm=true` 只用于「跑测试 / 只想编后端」，用它打出的 jar **不能部署**；
-确实需要这样的 jar 时加 `-Dallow.missing.frontend=true` 显式放行。
+### 历史制品
 
-验证 jar 里真的有前端（三行都应有输出）：
+Git 不再跟踪 `release/*.jar`。如需核对 2.0.30 的旧制品，可在仓库根目录执行以下命令。该包早于后续修复，部署时请使用当前源码构建。
 
 ```bash
-unzip -l target/selfblog.jar | grep -E 'static/(index.html|assets/)' | head -3
-# 期望：BOOT-INF/classes/static/index.html 与若干 BOOT-INF/classes/static/assets/xxx.js
+git archive -o selfblog-2.0.30.zip 92d352d release/selfblog-2.0.30.jar
+unzip -p selfblog-2.0.30.zip release/selfblog-2.0.30.jar | sha256sum
 ```
 
-### 0.0 部署前先确认三件事（顺序照做，能挡住 90% 的「部署后不正常」）
+原 JAR 的 SHA-256 为 `6c8ff4a78eca6ab02228830ac1497896df6140f100b55243466f9d685f88b2c0`。
 
-1. **配置文件必须叫 `.env`**（带点号）。名字是 `env` / `env.txt` / `.env.bak` 时程序**完全不读**，
-   等于所有配置都没生效（JWT_SECRET 缺失会直接启动失败；若恰好有其它默认值，就会出现
-   「页面能开但后台登录失败」这种更难查的现象）。
-2. **`SITE_BASE_URL` 只能有一个 origin**。写成 `https://a.com,http://b:8825` 会让
-   `SiteOrigin` 构造时抛 `IllegalArgumentException`，**应用启动即退出**（日志里搜
-   `SITE_BASE_URL must be a valid http(s) origin`）。只填 `https://你的域名`，不带路径与结尾斜杠。
-3. **`SPRING_PROFILES_ACTIVE=prod` 要作为真实环境变量**（systemd `Environment=` / compose
-   `environment:` / 命令行前缀）。写在 `.env` 里**不生效**：Spring 在读取 `.env` 之前就已经
-   选定了 profile。
+### 排查首页缺样式或返回 503
 
-### 0.1 如果 jar 里**确实有**前端产物，浏览器还是没有样式
-
-先分清是「构建问题」还是「访问路径问题」。在服务器上直接对着 JAR 端口测（绕过反代）：
+1. 检查上面的 JAR 文件清单，核对部署目录是否使用了新包。缺少前端产物时，API 仍可能正常工作。
+2. 取首页 HTML 中实际引用的 CSS 地址，替换下面的 `assets/文件名.css`，在服务器上直连应用端口测试。返回 404 时核对资源文件名、版本和运行中的 JAR。
+3. 直连成功而公网请求失败时，检查反向代理是否转发 `/assets/`，并对比携带 `Origin` 时的响应。当前应用的 CORS 规则覆盖 `/api/**` 和 `/uploads/**`。
 
 ```bash
-curl -s -o /dev/null -w '%{http_code}
-' http://127.0.0.1:8825/assets/<首页引用到的那个>.css
-# 200 → jar 与静态资源映射都正常，问题在反代或 CORS
-# 404 → jar 里确实没有（回去看第 0 节）
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8825/assets/文件名.css
+curl -s -o /dev/null -w '%{http_code}\n' -H 'Origin: https://blog.example.com' http://127.0.0.1:8825/assets/文件名.css
 ```
 
-**带着 `Origin` 头再测一次**（2026-11-30 线上事故的判定方法）：
+## 1. 默认安装与可选配置
 
-```bash
-curl -s -o /dev/null -w '%{http_code}
-' -H 'Origin: https://你的域名' http://127.0.0.1:8825/assets/x.css
-# 200 → 正常
-# 403 → CORS 把静态资源也拦了（下面是根因与修复）
-```
+新站直接进入[运行步骤](#2-运行)。程序会在启动目录生成以下文件，请限制为服务账号可读写。
 
-`curl` 不带 `Origin` 返回 200、浏览器却 403 的现象，**意味着 CORS 配置覆盖到了页面与静态资源**。
-浏览器加载同源的 `<script src>` / `<link href>` 也会带 `Origin`，若 `CORS_ALLOWED_ORIGINS`
-只写了开发地址（`http://localhost:3000`），就会 403 —— 表现是「页面完全没有样式 + 控制台
-`Refused to apply style … MIME type ('')`」，非常像「jar 里没有前端」。
-修复见 `SecurityConfig#corsConfigurationSource`：CORS 现在只注册 `/api/**` 与 `/uploads/**`，
-页面、`/assets/*`、favicon、订阅源、sitemap 一律不参与 CORS 过滤。
+| 文件 | 用途 |
+|---|---|
+| `data/.selfblog/jwt.key` | 自动生成的随机签名密钥，重启时复用。请连同数据库备份和迁移，勿放在公开静态目录。 |
+| `data/.selfblog/setup-code.txt` | 初次设置管理员密码的一次性设置码。设置完成后即失效，程序会删除此文件。 |
 
-## 1. 构建（构建机要求）
+老站升级时请保留原来的 `JWT_SECRET`。换用新密钥会使旧令牌失效，也会改变默认访客标识。移动安装时请从原来的工作目录启动，或同时复制数据库和密钥。密钥文件损坏时先从备份恢复。
 
-构建机需要 JDK 21、Maven 3.8+ 和网络访问。`frontend-maven-plugin` 会自动安装 Node.js 24/npm、安装前端锁定依赖、构建 Vue 并将静态文件打入 JAR。
+如需指定密钥或预设初始密码，可参考 [`.env.example`](.env.example) 创建 `.env`。`JWT_SECRET` 至少 32 个随机字符。`ADMIN_PASSWORD` 为 12 至 50 个字符，设置后可跳过首次引导。
 
-```bash
-cd backend
-cp .env.example .env
-```
+文件按 UTF-8 的 Java Properties 语法读取，每行一项 `KEY=VALUE`，不加引号、`export` 或行内注释。先查当前工作目录，再查用户主目录。已有 JVM 属性优先，随后是文件，再是系统环境变量。容器或云平台通过环境变量注入时，不要在容器内额外放置 `.env`。不要提交真实密钥。
 
-编辑 `.env`，至少设置（完整键表与说明见 `backend/.env.example` 的注释）：
+公网部署可用 `java -jar selfblog.jar --spring.profiles.active=prod` 启动，在后台「网站设置」填写对外域名。也可用以下可选配置，替换为实际域名。
 
 ```properties
-DB_TYPE=sqlite
-DB_URL_SQLITE=jdbc:sqlite:/opt/selfblog/data/campus_blog.db
-JWT_SECRET=<用 openssl rand -hex 32 生成>
-ADMIN_USERNAME=admin
-ADMIN_PASSWORD=<至少 12 位的唯一密码>
-ADMIN_PATH=admin
-SITE_BASE_URL=https://blog.example.com
 SPRING_PROFILES_ACTIVE=prod
+SITE_BASE_URL=https://blog.example.com
 ```
 
-`.env` 的四条格式规矩（每一条都真的踩过）：
-
-- **不加引号**：`JWT_SECRET="abc"` 会把引号一起当成密钥的一部分。
-- **不写 `export`**：这不是 shell 脚本，`DotenvConfig` 用 Java Properties 解析。
-- **不写行内注释**：`JWT_SECRET=abc # 我的密钥` 会把 `# 我的密钥` 也算进值里。
-- **`.env` 优先于真实环境变量**：值被读成 JVM 系统属性，优先级高于 Docker/K8s 注入。
-  容器/云平台上部署时**不要同时放 `.env`**，否则平台里改的配置不会生效。
-
-不要把含真实密钥的 `.env` 提交到 Git。
-
-构建（**一条命令**，不要用 IDE 的 Run 或只 `compile`）：
-
-```bash
-cd backend
-./mvnw clean package -DskipTests
-```
-
-产物：`target/selfblog.jar`（约 68MB，已内嵌前端）。完整验证可执行 `./mvnw test`，该命令也会触发前端安装和构建；
-只跑测试时加 `-Dskip.npm=true -Dskip.installnodenpm=true`，避免每次重建前端。
+`SITE_BASE_URL` 只接受一个 HTTP 或 HTTPS 来源，不带路径和末尾斜杠。默认 SQLite 文件位于启动目录，固定数据目录时可设 `DB_URL_SQLITE=jdbc:sqlite:/opt/selfblog/data/campus_blog.db`。访问令牌和刷新令牌默认为 1 天和 7 天。更多选项见[环境变量表](README.md#environment-variables)。
 
 ## 2. 运行
 
-将 `selfblog.jar` 和配置好的 `.env` 放在运行目录中，并从该目录启动，以便 SQLite 相对路径和 `.env` 路径正确解析：
+将 `selfblog.jar` 放在可写的运行目录中，从该目录启动。
 
 ```bash
 cd /opt/selfblog
@@ -136,13 +79,17 @@ java -jar selfblog.jar
 | API 文档 | `http://localhost:8825/doc.html`（默认关闭，需 `SWAGGER_ENABLED=true`） |
 | 健康检查 | `http://localhost:8825/actuator/health` |
 
-### 必须激活 prod profile
+### 首次设置密码
 
-生产部署**必须**设置 `SPRING_PROFILES_ACTIVE=prod`（两个 `docker-compose*.yml` 已声明）。未激活任何 profile 时 Spring 会回落到 `default`，`application-prod.yml` 全部失效：API 文档与 Knife4j 会按 `SWAGGER_ENABLED` 的默认值暴露、management 端点不收窄、日志分流也不再与 prod 对齐。自 v2.0.26 后 API 文档默认关闭（`springdoc.enabled` / `knife4j.enable` 的默认值均为 `false`），因此即使忘记设 profile 也不会把 Swagger 直接开到公网；本地要调试时显式设 `SWAGGER_ENABLED=true`。
+打开 `/admin`，默认用户名为 `admin`。从服务器上的 `data/.selfblog/setup-code.txt` 复制一次性设置码，输入并确认新密码，点击「设置密码并登录」。密码需为 12 至 50 个字符，大写字母、小写字母、数字、符号至少包含三类。远程访问请使用 HTTPS。
+
+已有账号直接输入原密码。历史示例密码 `Admin123` 会切换为首次设置流程或被显式预设的密码替换。完成设置后，重新创建设置码文件不会重置密码。
+
+### 公网部署请激活 prod profile
+
+两个 Compose 文件已指定 `prod`。单 JAR 启动会将 `.env` 中非空的 `SPRING_PROFILES_ACTIVE` 映射为 `spring.profiles.active`，可在 `logs/application.log` 确认激活的环境。生产配置关闭 API 文档，并将 Actuator Web 端点限制在 `health` 和 `info`。本地调试可在默认环境下设置 `SWAGGER_ENABLED=true`。
 
 端口与健康检查的契约：应用监听 `SERVER_PORT`（默认 8825），镜像与 compose 的健康检查读取同一个变量，因此用 `-e SERVER_PORT=xxxx` 覆盖端口时探针会跟随，不会出现「应用监听 8888、探针打 8825」导致容器被判不健康而反复重启。
-
-首次启动会用 `ADMIN_USERNAME` 和 `ADMIN_PASSWORD` 创建管理员；没有固定默认密码。已有账号不会被覆盖，历史示例密码 `Admin123` 会在提供有效 `ADMIN_PASSWORD` 时被替换。
 
 ### 登录会话升级注意
 
@@ -154,9 +101,9 @@ java -jar selfblog.jar
 
 ## 3. 数据与备份
 
-- SQLite 默认文件：运行目录下的 `campus_blog.db`（保持与旧版默认路径一致）。部署时把既有数据库文件放在运行目录，或在 `.env` 中将 `DB_URL_SQLITE` 指向其实际位置。新表自动创建，已有文章表不会删除或重建。
+- SQLite 默认文件：运行目录下的 `campus_blog.db`（保持与旧版默认路径一致）。部署时把既有数据库文件放在运行目录，或在 `.env` 中将 `DB_URL_SQLITE` 指向其实际位置。新表自动创建，随后按版本补列和索引。建表失败时启动中止，先检查日志中第一条失败的 SQL 和数据库权限，排障前备份原库。
 - 上传图片：`uploads/`；相册图片：`gallery-media/`。目录在文件上传时创建。
-- 部署时持久化 SQLite 数据库及两个媒体目录。备份 SQLite 前建议停服；也可使用 SQLite `.backup` 命令，以包含 WAL 中尚未 checkpoint 的数据。
+- 部署时持久化 SQLite 数据库、`data/.selfblog/` 及两个媒体目录。备份 SQLite 前建议停服；也可使用 SQLite `.backup` 命令，以包含 WAL 中尚未 checkpoint 的数据。
 - 更新 JAR 不会自动迁移已有 SQLite 文件中的文章数据。
 
 ## 4. 使用已有 MySQL 数据库（可选）
@@ -182,14 +129,14 @@ mysql -u campus_blog -p campus_blog < migration-selfblog.sql
 
 ## 5. 本地开发
 
-后端默认用 SQLite。复制并配置 `.env` 后：
+后端默认使用 SQLite，无需配置即可运行。
 
 ```bash
 cd backend
-mvn spring-boot:run
+./mvnw spring-boot:run -Dskip.npm=true -Dskip.installnodenpm=true
 ```
 
-前端单独热更新：
+前端单独热更新。默认不用复制前端配置，若修改后端地址，可在 `frontend/.env.local` 设置 `VITE_API_TARGET`。
 
 ```bash
 cd frontend
@@ -255,7 +202,7 @@ server {
 
 ### 邮件验证码（`MAIL_*` 与开发期开关）
 
-找回密码/注册验证码走 SMTP（见 `.env.example` 的 `MAIL_HOST` / `MAIL_USERNAME` / `MAIL_PASSWORD` 等）。两条安全约定：
+找回密码/注册验证码走 SMTP（可设置 `MAIL_HOST`、`MAIL_USERNAME`、`MAIL_PASSWORD` 等）。两条安全约定：
 
 - 发送失败时验证码**立即作废**（存储条目在抛错前删除），日志里只有 `correlationId` 与脱敏邮箱，**不打印验证码、不打印完整收件地址**。
 - 本地没有 SMTP 时，把 `app.mail.dev-console-code`（环境变量 `MAIL_DEV_CONSOLE_CODE`）显式设为 `true`：程序跳过真实发信，把验证码打到日志里，便于自测。**生产环境必须保持默认 `false`**，否则任何能读日志的人都能重置后台密码。
@@ -295,9 +242,10 @@ SQLite 方案（数据库与 WAL/SHM 持久化在 `sqlite_data:/app/data`）：
 docker compose -f backend/docker-compose.sqlite.yml up -d --build
 ```
 
-- 首次启动前把 `backend/.env.example` 复制为 `backend/.env` 并填写真实值；Compose 会把 `.env` 作为 `env_file` 传入。
+- SQLite 方案无需 `.env`，使用支持 `env_file.required` 的 Docker Compose。MySQL 方案仍需提供数据库连接信息。
+- 首次设置时在宿主机执行 `docker exec selfblog-app cat /app/data/.selfblog/setup-code.txt`。签名密钥位于 `/app/data/.selfblog/jwt.key`，SQLite 方案保存在 `sqlite_data` 卷中，MySQL 方案保存在 `app_data` 卷中。
 - `backend/schema-fresh-install.sql`（原名 `schema.sql`）的初始化只在**空** MySQL 数据目录首次启动时执行，且脚本内部固定使用 `campus_blog` 库名；自定义库名需要自行调整 SQL。已有数据库改用 `migration-selfblog.sql`。
-- 升级镜像不会自动迁移数据；持久化卷 `mysql_data`/`sqlite_data`、`app_uploads`、`app_gallery_media` 必须保留。**不要执行 `docker compose down -v`**，那会删除全部数据卷。
+- 启动会执行已登记的列和索引迁移。已有 MySQL 库新增表仍需手动运行 `migration-selfblog.sql`。持久化卷 `mysql_data`/`sqlite_data`、`app_data`、`app_uploads`、`app_gallery_media` 必须保留。**不要执行 `docker compose down -v`**，那会删除全部数据卷。
 - 旧版镜像的 `entrypoint.sh` 与无用的 `backend/.dockerignore` 已删除（新镜像直接 `java -jar`，构建上下文本来就是仓库根目录）；环境校验仍由应用启动时执行。
 - 本机没有可用 Docker 守护进程，容器镜像的构建与运行未在本地执行；已改由 `.github/workflows/ci.yml` 的 `docker` 任务在 GitHub Actions 上真实构建镜像、起容器、等健康检查并抓取服务端渲染首页。
 

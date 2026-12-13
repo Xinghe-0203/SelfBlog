@@ -1604,10 +1604,8 @@ declare module '*.vue' {
 
 ```ts
 interface ImportMetaEnv {
-  readonly VITE_API_BASE_URL: string
   readonly VITE_API_TARGET?: string
-  readonly VITE_APP_TITLE: string
-  readonly VITE_APP_VERSION: string
+  readonly VITE_APP_TITLE?: string
 }
 
 interface ImportMeta {
@@ -1615,7 +1613,7 @@ interface ImportMeta {
 }
 ```
 
-之后代码里写 `import.meta.env.VITE_APP_TITLE`，编辑器精确补全这四个键；敲一个不存在的 `VITE_API_PORT` 立刻报错——**环境变量这种纯字符串配置也能被类型保护**。
+编辑器可以补全这两个可选键。`VITE_APP_TITLE` 没有配置时使用站点标题兜底，版本号由 `vite.config.ts` 从 `package.json` 读取并注入 `__APP_VERSION__`。
 
 ### 4.11.4 三斜线指令与 declare
 

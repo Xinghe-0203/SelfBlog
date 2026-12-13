@@ -106,4 +106,19 @@ class SysUserControllerImageUrlTest {
         assertEquals("封面图URL格式无效", thrown.getMessage());
         verify(sysUserService, never()).updateCoverImage(eq(USER_ID), any());
     }
+
+    @Test
+    void rejectsUrlsLongerThanTheMysqlColumns() {
+        assertEquals(400, assertThrows(BusinessException.class,
+                () -> controller.updateAvatar("/" + "a".repeat(255))).getCode());
+        assertEquals(400, assertThrows(BusinessException.class,
+                () -> controller.updateCoverImage("/" + "b".repeat(500))).getCode());
+        Mockito.verifyNoInteractions(sysUserService);
+    }
+
+    @Test
+    void emptyCoverClearsTheExistingImage() {
+        controller.updateCoverImage("");
+        verify(sysUserService).updateCoverImage(USER_ID, "");
+    }
 }

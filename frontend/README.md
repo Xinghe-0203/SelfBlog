@@ -32,8 +32,15 @@ npm run lint:check  # Non-mutating ESLint check
 npm run test:run    # Unit tests (Vitest, single run)
 ```
 
-Dev server proxies `/api` requests to `http://localhost:8825`.
+No frontend `.env` is required. The dev server proxies `/api` and `/uploads` to
+`http://localhost:8825`. Set `VITE_API_TARGET` in `.env.local` to change the dev
+target. `VITE_APP_TITLE` is an optional build-time title fallback. Both are public values.
 For production, Maven builds the Vue assets and embeds them into `backend/target/selfblog.jar`; serving the site does not require a separate Node.js process.
+
+On first use, `/admin` checks `GET /api/user/setup-required`. New installations
+prompt for the server-side code from `data/.selfblog/setup-code.txt` and a new
+password. The form sends the code once in the login request body. Existing accounts
+see the standard login form.
 
 ## Project Structure
 
@@ -100,34 +107,20 @@ await siteStore.loadPublicSettings()
 
 ## Design System
 
-Compact Glass design foundation: neutral gray-white canvas, system sans typography,
-8px controls, 12–14px content groups and 16px panels. The author's primary color and
-five selectable skins remain authoritative; soft accent colors derive from that color.
-Theme changes settle foreground/background together rather than interpolating unreadable palettes.
+Use semantic tokens in `src/styles/variables.css` and light/dark skin overrides.
+Author settings control the accent, surface opacity, density, and typography.
 
-Content surfaces and legacy `--glass-*` tokens remain solid. Only functional chrome
-opts into `.functional-glass`; unsupported blur, reduced transparency and high contrast
-fall back to solid surfaces. Reduced motion removes panel displacement and looping sound bars.
+### Home and shared article lists
 
-The approved whole-site redesign
-has three batches, all implemented: foundation/navigation/music, the public reading
-pages (shared `ArticleList`, rebuilt home/archives/about/404/search/tag/reader/gallery)
-and the author workspace (compact admin shell with a focus-managed drawer, unified
-page hierarchy, shared album dialog, login card and editor shell). The design
-specification originally lived in `docs/superpowers/specs/`; that directory was
-cleaned up on 2026-10-19, so the recorded outcome in [CHANGELOG.md](../CHANGELOG.md)
-is authoritative.
+The home introduction prioritizes the configured banner, then a valid article
+cover, with a theme-aware SVG landscape for the unillustrated state. A visible
+cover replaces a duplicate first thumbnail. Sorting and paging use the URL.
+The sidebar shows up to 12 tags with published posts. The total includes all
+such tags. A pinned post retains its publication date and gets a visible badge.
 
-### CSS Variables
-
-```css
-:root {
-  --accent: #165DFF;
-  --radius: 8px;
-  --surface-primary: #FFFFFF;
-}
-html.dark-mode { /* Dark mode overrides live in dark-mode.css */ }
-```
+Home, search and tag pages share `ArticleList.vue`. Featured rows use the available
+list width to place the cover beside or above the text. Rows with a body show
+estimated reading time. A summary-only response shows the view count.
 
 ### Legacy glass classes
 
@@ -143,17 +136,7 @@ glass uses `--functional-glass-*` with a solid fallback.
 - Only volume/loop preferences are stored. Unknown duration disables seeking; playback failures stay inline; unsupported volume adjustment shows a device-volume hint.
 - `#overlay-root` is inside `#selfblog` and outside page transforms. `useDialog` provides a shared stack, top-only Escape, Tab containment, focus restoration and owned scroll locking for Modal/ImagePreview/MobileTocSheet. Notifications also portal there to inherit skins.
 
-### Verification (whole-site redesign, 2026-10-16)
-
-Vitest: **30 files / 328 tests**. Type-check passes; ESLint has no errors (existing warnings only); Vite production build passes. Chrome checked 320/390/768/820/960/1024/1440px, 44px navigation actions, stable heights, Escape/focus, dark mode, reduced motion, overlay layers and real generated-WAV playback/public continuity/admin pause/source replacement. Batches 2–3 were additionally checked at 1440/1024/820/768/390px across eight public routes plus login → seven author screens, the 390px admin drawer, table scrolling and the editor. API data was browser-fixtured; no backend or existing user data was changed.
-
-### Follow-up correction (2026-10-16)
-
-Matched-data Chrome comparison identified and corrected navigation/music drift:
-links follow search, the active fill is a 34px capsule within a 44px click target,
-and the idle music entry uses static bars plus "听一会儿". Music sliders keep real
-values and system-color rails/thumbs in forced-colors mode. Saved brand/theme and
-music availability still control presentation.
+### Editor and mobile sidebar
 
 The mobile sidebar is inert while closed; desktop resizing releases its modal
 focus/scroll ownership. Editor dirty state compares complete submitted-content
@@ -161,13 +144,8 @@ snapshots (including summary/tags), so success does not cause a false leave warn
 and in-flight edits/failed requests remain protected. Draft saves cannot overlap
 publication. Tag creation/editing follows the backend's 20-character limit.
 
-Current gates: **31 files / 345 tests**, type-check, ESLint **0 errors / 255 warnings**,
-production build. The separate real Spring Boot/SQLite audit (temporary data/uploads,
-no API fixtures) now passes **17/17** assertions, including the previously failing
-publication warning and tag limit, plus resumed-draft identity and canceled-confirmation
-focus regressions from independent review. See the
-[full report](../docs/reviews/2026-10-16-navigation-fidelity-and-fullstack-audit.md)
-for tested workflows and untested deployment environments.
+See the [full-stack audit](../docs/reviews/2026-10-16-navigation-fidelity-and-fullstack-audit.md)
+and the [responsive layout checks](../docs/reviews/2026-12-13-cleanup.md).
 
 ### Author-configurable appearance (2026-10-19, defaults revised v2.0.30)
 
@@ -450,7 +428,7 @@ Eleven more author settings, in four dimensions — typography (`fontFamily`, `b
   builds add `X-Robots-Tag: noindex,nofollow`, and invalid/self-referencing origins fail the
   build instead of shipping an empty site.
 - `npm run test:deployment` covers the proxy generator and the Docker/Compose source
-  contracts with `node:test` (27 assertions). Running the Vite build still produces `dist/`
+  contracts with `node:test`. Running the Vite build still produces `dist/`
   for the JAR; nothing about normal development or deployment changed.
 
 Gates for this batch: **41 files / 394 tests**, strict type-check, ESLint **0 errors /

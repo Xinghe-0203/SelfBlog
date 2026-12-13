@@ -1,7 +1,9 @@
 package com.selfblog.mapper;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
+import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.selfblog.entity.BlogPost;
+import com.selfblog.vo.post.TrashPostVO;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Update;
@@ -64,4 +66,74 @@ public interface BlogPostMapper extends BaseMapper<BlogPost> {
      * 而不是 NULL。语句在 BlogPostMapper.xml（无 databaseId 的可移植共享语句）。
      */
     Long sumPublishedPostViews();
+
+    // ==================== 回收站 ====================
+    // BlogPost 带 @TableLogic，BaseMapper 的所有查询/更新都会自动追加 is_deleted = 0，
+    // 所以「读取或改动已删除文章」只能走下面这些手写语句。
+
+    /**
+     * 按主键读取文章，<b>包括已在回收站里的</b>。回收站恢复与彻底删除前的存在性校验用。
+     *
+     * @param id 文章ID
+     * @return 文章行；不存在时为 null
+     */
+    BlogPost selectIncludingDeleted(@Param("id") Long id);
+
+    /**
+     * 把文章从回收站放回正常列表。只对 {@code is_deleted = 1} 的行生效。
+     *
+     * <p>恢复后一律<b>不置顶</b>：作者删文时多半已经忘了它曾置顶，恢复后直接跳回列表顶部会很突兀。</p>
+     *
+     * @param restoreCounts 是否还原互动计数（没有快照的老文章只能保留删除时被清零的 0）
+     * @return 影响行数；0 表示文章已不在回收站（并发下被别人恢复或彻底删除了）
+     */
+    int restoreFromTrash(@Param("id") Long id,
+                         @Param("restoreTime") LocalDateTime restoreTime,
+                         @Param("restoreCounts") boolean restoreCounts,
+                         @Param("viewCount") long viewCount,
+                         @Param("likeCount") int likeCount,
+                         @Param("commentCount") int commentCount,
+                         @Param("collectCount") int collectCount,
+                         @Param("shareCount") int shareCount);
+
+    /**
+     * 回收站列表（分页）。按删除时间倒序；互动计数优先显示快照里的原值。
+     *
+     * @param page 分页参数
+     * @param keyword 标题关键词的 LIKE 模式（已经过 {@code SqlLikeUtils} 转义），为 null 表示不筛选
+     * @return 回收站条目页
+     */
+    IPage<TrashPostVO> selectTrashPage(
+            IPage<TrashPostVO> page,
+            @Param("keyword") String keyword);
+
+    /**
+     * 恢复文章时把删除瞬间仍然有效的子行复活：只认快照里记下的 ID，
+     * 用户在删文之前自己删掉的评论/点赞/收藏不会被带回来。
+     *
+     * @param ids 快照里记录的行 ID，不能为空（调用方保证）
+     * @return 影响行数
+     */
+    int reviveComments(@Param("ids") List<Long> ids);
+
+    int reviveLikes(@Param("ids") List<Long> ids);
+
+    int reviveCollects(@Param("ids") List<Long> ids);
+
+    /**
+     * 物理删除文章的某张关联表里属于它的行（彻底删除用）。
+     * {@code table} 只能是 XML 里白名单枚举出来的表名之一，传别的名字会生成非法 SQL 而报错。
+     *
+     * @param table 关联表名（见 XML 中的 {@code <choose>} 白名单）
+     * @param postId 文章ID
+     * @return 影响行数
+     */
+    int purgePostChildren(@Param("table") String table, @Param("postId") Long postId);
+
+    /**
+     * 物理删除文章行本身，只对 {@code is_deleted = 1} 的行生效（必须先进回收站才能彻底删除）。
+     *
+     * @return 影响行数；0 表示文章不存在或不在回收站
+     */
+    int purgePostRow(@Param("id") Long id);
 }

@@ -40,7 +40,8 @@ beforeEach(() => {
       todayPageViews: 5,
       articleViews: 12,
       daily: [],
-      topPages: []
+      topPages: [],
+      topSources: []
     }
   })
 })

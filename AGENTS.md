@@ -22,7 +22,7 @@ npm run lint:check; npm run format:check; npm run type-check; npm run test:run; 
 ```
 
 - **Always pass `-Dskip.npm=true -Dskip.installnodenpm=true` on backend runs.** Otherwise `frontend-maven-plugin` runs `npm ci` + `npm run build` in `../frontend` first, and a plain `mvn test` mutates frontend build output. Never run it while frontend files are mid-edit.
-- Never leave the suites below baseline: backend **1486 tests / 0 failures**, frontend **64 files / 667 tests** plus `lint:check`, `format:check`, `type-check`, `test:deployment` (29/29) and `build` green (2026-11-21).
+- Never leave the suites below baseline: backend **1606 tests / 0 failures**, frontend **65 files / 680 tests** plus `lint:check`, `format:check`, `type-check`, `test:deployment` (29/29) and `build` green (2026-12-12).
 
 ## CI (`.github/workflows/ci.yml`)
 

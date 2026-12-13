@@ -36,11 +36,16 @@
           </div>
         </header>
         <div class="photo-strip">
-          <figure v-for="photo in album.photos || []" :key="photo.id">
+          <figure
+            v-for="(photo, index) in album.photos || []"
+            :key="photo.id"
+            :class="{ 'is-cover': coverPhotoId(album) === photo.id }"
+          >
             <img
               :src="photo.imageUrl"
               :alt="altDrafts[photo.id]?.caption || photo.caption || album.title"
-            /><button
+            /><span v-if="coverPhotoId(album) === photo.id" class="cover-badge">封面</span
+            ><button
               type="button"
               :aria-label="`删除照片 ${photo.id}`"
               @click="removePhoto(album, photo.id)"
@@ -56,6 +61,36 @@
             >
               <Icon name="sparkle" :size="13" />
             </button>
+            <div class="photo-tools">
+              <button
+                type="button"
+                :aria-label="`前移照片 ${photo.id}`"
+                :disabled="photoBusy || index === 0"
+                data-action="photo-move-left"
+                @click="movePhoto(album, index, -1)"
+              >
+                ←
+              </button>
+              <button
+                type="button"
+                :aria-label="`后移照片 ${photo.id}`"
+                :disabled="photoBusy || index === (album.photos?.length || 0) - 1"
+                data-action="photo-move-right"
+                @click="movePhoto(album, index, 1)"
+              >
+                →
+              </button>
+              <button
+                v-if="coverPhotoId(album) !== photo.id"
+                type="button"
+                :aria-label="`设为封面 ${photo.id}`"
+                :disabled="photoBusy"
+                data-action="photo-set-cover"
+                @click="setPhotoCover(album, photo.id)"
+              >
+                设为封面
+              </button>
+            </div>
           </figure>
           <label class="upload-tile"
             ><input
@@ -342,6 +377,56 @@ async function removePhoto(album: PhotoAlbum, photoId: number) {
   }
 }
 
+/** 封面/排序请求共用一把锁：两个按钮连点会把顺序提交成两份不一致的列表。 */
+const photoBusy = ref(false)
+
+/** 从封面 URL（/api/gallery/photos/{id}/image[?token=…]）里取封面照片 ID；没设封面时为 null。 */
+function coverPhotoId(album: PhotoAlbum): number | null {
+  const match = album.coverUrl?.match(/\/api\/gallery\/photos\/(\d+)\/image/)
+  return match && match[1] ? Number(match[1]) : null
+}
+
+/** 设为相册封面（后端会校验照片确实属于该相册）。 */
+async function setPhotoCover(album: PhotoAlbum, photoId: number) {
+  if (photoBusy.value) return
+  photoBusy.value = true
+  try {
+    await galleryApi.setCover(album.id, photoId)
+    toast.success('已设为相册封面')
+    await load()
+  } catch {
+    toast.error('设置封面失败，请稍后重试')
+  } finally {
+    photoBusy.value = false
+  }
+}
+
+/**
+ * 前移/后移一张照片：把本地列表调整好之后**整份**提交顺序。
+ * 后端要求列表恰好包含全部照片，所以这里不做增量接口（增量在并发/漏发时会把顺序改坏）。
+ */
+async function movePhoto(album: PhotoAlbum, index: number, delta: number) {
+  const photos = album.photos || []
+  const target = index + delta
+  if (photoBusy.value || target < 0 || target >= photos.length) return
+  const ids = photos.map((photo) => photo.id)
+  const from = ids[index]
+  const to = ids[target]
+  if (from === undefined || to === undefined) return
+  ids[index] = to
+  ids[target] = from
+  photoBusy.value = true
+  try {
+    await galleryApi.reorderPhotos(album.id, ids)
+    toast.success('照片顺序已更新')
+    await load()
+  } catch {
+    toast.error('排序失败，请稍后重试')
+  } finally {
+    photoBusy.value = false
+  }
+}
+
 async function removeAlbum(album: PhotoAlbum) {
   if (!(await confirm(`删除相册「${album.title}」及其中全部照片？此操作不可恢复。`, '删除相册')))
     return
@@ -481,9 +566,9 @@ onMounted(() => void load())
   cursor: pointer;
 }
 .photo-strip figure .alt-tile {
-  top: auto;
+  top: 4px;
   right: auto;
-  bottom: 4px;
+  bottom: auto;
   left: 4px;
   width: 26px;
   height: 26px;
@@ -492,6 +577,50 @@ onMounted(() => void load())
 .photo-strip figure .alt-tile:disabled {
   cursor: progress;
   opacity: 0.55;
+}
+/* 封面/排序工具条：压在图底部，与 top-left 的 AI 按钮、top-right 的删除错开 */
+.photo-tools {
+  position: absolute;
+  inset: auto 4px 4px 4px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.photo-tools button {
+  position: static;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  height: 24px;
+  padding-inline: 5px;
+  border-radius: var(--radius-sm);
+  background: var(--preview-scrim);
+  color: white;
+  font: inherit;
+  font-size: var(--text-2xs);
+  cursor: pointer;
+}
+.photo-tools button:disabled {
+  cursor: default;
+  opacity: 0.45;
+}
+/* 「封面」角标 + 外描边：一眼看出当前封面是哪一张 */
+.cover-badge {
+  position: absolute;
+  top: 4px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 1px 7px;
+  border-radius: var(--radius-xs);
+  background: var(--accent);
+  color: var(--text-inverse);
+  font-size: var(--text-2xs);
+  font-weight: 600;
+}
+.photo-strip figure.is-cover {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 .alt-drafts {
   display: grid;

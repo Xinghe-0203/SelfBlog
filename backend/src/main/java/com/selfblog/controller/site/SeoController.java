@@ -184,6 +184,69 @@ public class SeoController {
     }
 
     // ------------------------------------------------------------------
+    // JSON Feed 1.1（https://jsonfeed.org/version/1.1）
+    // ------------------------------------------------------------------
+
+    /**
+     * JSON Feed：给支持它的阅读器（以及需要结构化数据的脚本）一份不需要解析 XML 的订阅源。
+     *
+     * <p>条目与 RSS/Atom 完全同源（同一份已发布元数据 + 同一个渲染入口），只是编码成 JSON；
+     * {@code content_html} 与 RSS 的 {@code content:encoded} 是同一段 HTML。</p>
+     */
+    @GetMapping(value = "/feed.json", produces = "application/feed+json;charset=UTF-8")
+    @ResponseBody
+    @Cacheable(value = CaffeineCacheConfig.FEED_CACHE, key = "@siteOrigin.resolve(#request) + ':json'")
+    public String jsonFeed(HttpServletRequest request) {
+        String base = origin.resolve(request);
+        Map<String, String> settings = siteSettingsService.getPublicSettings();
+        String title = setting(settings, "siteTitle", "个人博客");
+        String description = setting(settings, "siteDescription", "");
+        String author = setting(settings, "authorName", "");
+        List<BlogPost> posts = feedPosts();
+
+        cn.hutool.json.JSONObject feed = cn.hutool.json.JSONUtil.createObj()
+                .set("version", "https://jsonfeed.org/version/1.1")
+                .set("title", title)
+                .set("home_page_url", base + "/")
+                .set("feed_url", base + "/feed.json")
+                .set("description", description)
+                .set("language", "zh-CN");
+        if (!author.isBlank()) {
+            feed.set("authors", List.of(Map.of("name", author)));
+        }
+
+        cn.hutool.json.JSONArray items = cn.hutool.json.JSONUtil.createArray();
+        for (BlogPost post : posts) {
+            String bodyHtml = renderedBody(post.getId());
+            if (bodyHtml == null) continue;
+            String url = base + "/post/" + post.getId();
+            cn.hutool.json.JSONObject item = cn.hutool.json.JSONUtil.createObj()
+                    .set("id", url)
+                    .set("url", url)
+                    .set("title", post.getTitle());
+            if (post.getSummary() != null && !post.getSummary().isBlank()) {
+                item.set("summary", post.getSummary());
+            }
+            item.set("content_html", bodyHtml);
+            if (post.getCreateTime() != null) {
+                item.set("date_published", ISO_DATE.format(
+                        post.getCreateTime().atZone(ZoneId.systemDefault()).truncatedTo(ChronoUnit.SECONDS)));
+            }
+            LocalDateTime updated = post.getUpdateTime() != null ? post.getUpdateTime() : post.getCreateTime();
+            if (updated != null) {
+                item.set("date_modified", ISO_DATE.format(
+                        updated.atZone(ZoneId.systemDefault()).truncatedTo(ChronoUnit.SECONDS)));
+            }
+            if (post.getCategory() != null && !post.getCategory().isBlank()) {
+                item.set("tags", List.of(post.getCategory()));
+            }
+            items.add(item);
+        }
+        feed.set("items", items);
+        return cn.hutool.json.JSONUtil.toJsonPrettyStr(feed);
+    }
+
+    // ------------------------------------------------------------------
     // sitemap：index + 分片
     // ------------------------------------------------------------------
 

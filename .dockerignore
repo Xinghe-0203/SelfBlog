@@ -6,6 +6,7 @@
 
 # 环境与密钥
 **/.env
+**/.selfblog
 **/.env.*
 **/*.pem
 **/*.key

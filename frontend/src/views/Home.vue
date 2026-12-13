@@ -5,10 +5,12 @@ import { postApi } from '@/api/post'
 import { tagApi } from '@/api/tag'
 import { resolveSidebarOrder, useSiteStore } from '@/stores/site'
 import { formatDate, getSafeImageUrl } from '@/utils'
+import { toast } from '@/utils/toast'
 import ArticleList from '@/components/post/ArticleList.vue'
+import HomeLandscape from '@/components/pages/HomeLandscape.vue'
 import CountUp from '@/components/common/CountUp.vue'
 import Icon from '@/components/common/Icon.vue'
-import type { Post, Tag } from '@/types'
+import type { Post, TagWithCount } from '@/types'
 import PageFrame from '@/components/pages/PageFrame.vue'
 import { usePageConfig } from '@/composables/usePageConfig'
 import { usePageSeo } from '@/composables/usePageSeo'
@@ -16,6 +18,30 @@ import { useLatestRequest } from '@/composables/useLatestRequest'
 
 const route = useRoute()
 const router = useRouter()
+/** 「随便看看」正在请求随机文章 */
+const randomLoading = ref(false)
+
+/**
+ * 随机一文：先取一篇随机已发布文章，再跳转到它的详情页。
+ * 全站没有已发布文章（或请求失败）时只提示，不做空跳转。
+ */
+const openRandomPost = async () => {
+  if (randomLoading.value) return
+  randomLoading.value = true
+  try {
+    const response = await postApi.getRandomPost()
+    const id = response.data?.id
+    if (id) {
+      void router.push(`/post/${id}`)
+    } else {
+      toast.warning('还没有可以随机挑选的文章')
+    }
+  } catch {
+    toast.warning('暂时没有可以随机挑选的文章')
+  } finally {
+    randomLoading.value = false
+  }
+}
 const siteStore = useSiteStore()
 const { config, text, module: showModule, banner, bannerVars } = usePageConfig('home')
 const hasSidebar = computed(
@@ -55,16 +81,28 @@ usePageSeo('home', () => ({
   url: '/'
 }))
 const posts = ref<Post[]>([])
-const tags = ref<Tag[]>([])
+const tags = ref<TagWithCount[]>([])
+const sidebarTags = computed(() => tags.value.slice(0, 12))
 const loading = ref(true)
 const error = ref('')
-const currentPage = ref(Math.max(1, Number(route.query.page) || 1))
+const currentPage = computed(() => {
+  const page = Number(route.query.page)
+  return Number.isSafeInteger(page) && page > 0 ? page : 1
+})
 const totalPages = ref(1)
 /** 全站文章总数（列表接口返回的 total），用于首屏的「文章」统计位。 */
 const postTotal = ref(0)
-/** 最近一次更新的时间：取当前页第一篇文章的创建时间。 */
+/** 仅从按发布时间排序的首页取得最近发布日，翻页或切换排序时保留。 */
 const latestDate = ref('')
 const heroCover = ref('')
+const showCover = computed(
+  () =>
+    showModule('hero') &&
+    showModule('cover') &&
+    !banner.value &&
+    !!heroCover.value &&
+    !['minimal', 'off'].includes(siteStore.settings.homeHeroStyle)
+)
 let heroChosen = false
 const pageSize = 9
 const beginPostsRequest = useLatestRequest().begin
@@ -89,7 +127,7 @@ function normalizeSort(raw: unknown): SortOption {
   return (SORT_OPTIONS.some((option) => option.value === value) ? value : 'latest') as SortOption
 }
 
-const activeSort = ref<SortOption>(normalizeSort(route.query.sort))
+const activeSort = computed(() => normalizeSort(route.query.sort))
 
 /** 切换排序时回到第一页：第 3 页的「最热」没有意义。 */
 function changeSort(sort: SortOption): void {
@@ -147,9 +185,16 @@ async function fetchPosts(): Promise<void> {
     posts.value = data.records || []
     totalPages.value = Math.max(1, data.pages || 1)
     postTotal.value = data.total ?? posts.value.length
-    // 「最近更新」只跟着最新一页走：翻到第 3 页时它显示的仍然是最新的一篇，
-    // 而不是第三页的第一篇 —— 后者会让人误以为站点停更了。
-    latestDate.value = posts.value[0]?.createTime || posts.value[0]?.createdAt || ''
+    if (currentPage.value === 1 && activeSort.value === 'latest') {
+      // 置顶按置顶时间排。整页都是置顶且还有下一页时，无法确认最近发布日期。
+      const known = posts.value.some((post) => !post.pinnedAt) || totalPages.value === 1
+      latestDate.value = known
+        ? posts.value.reduce((latest, post) => {
+            const date = post.createTime || post.createdAt || ''
+            return date > latest ? date : latest
+          }, '')
+        : ''
+    }
     // One introduction image per visit; pagination never swaps the hero artwork.
     if (!heroChosen) {
       heroCover.value =
@@ -168,7 +213,8 @@ async function fetchPosts(): Promise<void> {
 }
 async function fetchTags(): Promise<void> {
   try {
-    tags.value = ((await tagApi.getTagList()).data || []).slice(0, 12)
+    const { data } = await tagApi.getTagsWithCounts()
+    tags.value = (data || []).filter((tag) => tag.postCount > 0)
   } catch {
     tags.value = []
   }
@@ -177,24 +223,8 @@ function changePage(page: number): void {
   if (page < 1 || page > totalPages.value || page === currentPage.value) return
   void router.push({ query: { ...route.query, page: page === 1 ? undefined : String(page) } })
 }
-watch(
-  () => route.query.page,
-  (value) => {
-    currentPage.value = Math.max(1, Number(value) || 1)
-    void fetchPosts()
-  }
-)
-// 排序是 URL 的一部分（?sort=hot 可以直接分享），因此它变化时也要重新取数。
-watch(
-  () => route.query.sort,
-  (value) => {
-    const next = normalizeSort(value)
-    if (next === activeSort.value) return
-    activeSort.value = next
-    currentPage.value = 1
-    void fetchPosts()
-  }
-)
+// 切换排序时 URL 会同时移除页码，合并监听避免按旧排序重复请求第一页。
+watch([currentPage, activeSort], fetchPosts)
 onMounted(() => {
   void fetchPosts()
   void fetchTags()
@@ -206,7 +236,7 @@ onMounted(() => {
     <section
       v-if="showModule('hero')"
       class="intro-shell"
-      :class="[bannerClass, { 'intro-shell--cover': !banner && !!heroCover }]"
+      :class="[bannerClass, { 'intro-shell--cover': showCover }]"
       :style="bannerVars"
       :data-banner-tone="bannerTone"
     >
@@ -214,12 +244,8 @@ onMounted(() => {
         <div class="intro-banner-media"></div>
         <div class="intro-banner-scrim"></div>
       </div>
-      <div v-if="!banner" class="intro-decor ambient-drift" aria-hidden="true"></div>
-      <div
-        v-if="showModule('cover') && heroCover && !banner"
-        class="intro-visual"
-        aria-hidden="true"
-      >
+      <HomeLandscape v-if="!banner && !showCover && showModule('cover')" class="intro-decor" />
+      <div v-if="showCover" class="intro-visual" aria-hidden="true">
         <img :src="heroCover" alt="" @error="heroCover = ''" />
       </div>
       <div class="intro-copy">
@@ -233,17 +259,17 @@ onMounted(() => {
         </p>
         <!-- 首屏数据条：文章数 / 标签数 / 最近更新。全部来自已加载的列表与标签接口，
              不额外发请求；取不到时该位不渲染（不留空位）。 -->
-        <dl class="intro-stats">
+        <dl v-if="postTotal || tags.length || latestDate" class="intro-stats">
           <div v-if="postTotal" class="intro-stat">
-            <dt>文章</dt>
+            <dt><Icon name="file-text" :size="15" />文章</dt>
             <dd><CountUp :value="postTotal" /></dd>
           </div>
           <div v-if="tags.length" class="intro-stat">
-            <dt>标签</dt>
+            <dt><Icon name="tag" :size="15" />标签</dt>
             <dd><CountUp :value="tags.length" /></dd>
           </div>
           <div v-if="latestDate" class="intro-stat">
-            <dt>最近更新</dt>
+            <dt><Icon name="calendar" :size="15" />最近发布</dt>
             <dd>{{ formatDate(latestDate, 'YYYY年MM月DD日') }}</dd>
           </div>
         </dl>
@@ -257,6 +283,16 @@ onMounted(() => {
             <span class="section-rule" aria-hidden="true"></span>{{ text('listTitle', '最近写作') }}
           </h2>
           <div class="section-tools">
+            <!-- 「随便看看」：随机抽一篇已发布文章 -->
+            <button
+              class="random-post"
+              type="button"
+              :disabled="randomLoading"
+              data-action="random-post"
+              @click="openRandomPost"
+            >
+              <Icon name="refresh" :size="14" />{{ randomLoading ? '抽取中…' : '随便看看' }}
+            </button>
             <!-- 排序切换：分段控件，三档互斥。用 radiogroup 语义而不是三个按钮，
                  读屏会念出「已选中」，而不是让读者自己判断当前是哪一档。 -->
             <div
@@ -280,7 +316,6 @@ onMounted(() => {
                 {{ option.label }}
               </button>
             </div>
-            <span v-if="posts.length" class="result-count">第 {{ currentPage }} 页</span>
           </div>
         </div>
         <div v-if="loading" class="state-panel" role="status">正在加载文章…</div>
@@ -289,11 +324,16 @@ onMounted(() => {
           <button class="btn btn-secondary" type="button" @click="fetchPosts">重新加载</button>
         </div>
         <div v-else-if="!posts.length" class="state-panel">
+          <Icon name="file-text" :size="26" />
           <p>这里还没有发布文章。</p>
           <router-link to="/about">了解作者</router-link>
         </div>
         <template v-else>
-          <ArticleList :posts="posts" :featured="currentPage === 1" />
+          <ArticleList
+            :posts="posts"
+            :featured="currentPage === 1"
+            :intro-cover="showCover ? heroCover : ''"
+          />
           <nav v-if="totalPages > 1" class="home-pagination" aria-label="文章分页">
             <button type="button" :disabled="currentPage <= 1" @click="changePage(currentPage - 1)">
               <Icon name="chevron-left" :size="16" />较新</button
@@ -326,7 +366,7 @@ onMounted(() => {
               }}</span>
               <div class="author-meta">
                 <h2>{{ siteStore.settings.authorName }}</h2>
-                <p class="author-role">本站唯一作者</p>
+                <p class="author-role">博客作者</p>
               </div>
             </div>
             <p>{{ siteStore.settings.authorBio }}</p>
@@ -338,9 +378,9 @@ onMounted(() => {
             v-else-if="widget === 'tags' && showModule('tags') && tags.length"
             class="sidebar-block"
           >
-            <h2>文章标签</h2>
+            <h2><Icon name="tag" :size="16" />文章标签</h2>
             <div class="sidebar-tags">
-              <router-link v-for="tag in tags" :key="tag.id" :to="`/tag/${tag.id}`">{{
+              <router-link v-for="tag in sidebarTags" :key="tag.id" :to="`/tag/${tag.id}`">{{
                 tag.name
               }}</router-link>
             </div>
@@ -368,19 +408,14 @@ onMounted(() => {
   padding: var(--page-padding-block, 24px) 30px 56px;
 }
 
-/* ---------------------------------------------------------------------------
-   首屏介绍区
-   ---------------------------------------------------------------------------
-   构图：左侧文案（作者 / 大标题 / 简介 / 数据条），右侧封面图；
-   没有封面时右侧留白，由 .intro-decor 的两团柔光补住画面重心。
-   纸面 = --surface-paper（纯色画布下即 --surface-primary），边界用一条发丝线。 */
+/* 自定义横幅优先，其次展示文章封面，无图时绘制随主题变化的山景。 */
 .intro-shell {
   position: relative;
   display: flex;
   align-items: center;
   overflow: hidden;
   min-height: 240px;
-  padding: 36px 40px;
+  padding: 32px 40px;
   border: 1px solid var(--border-light);
   border-radius: var(--radius-2xl);
   background: var(--surface-secondary);
@@ -389,7 +424,9 @@ onMounted(() => {
 .intro-copy {
   position: relative;
   z-index: 2;
-  max-width: 680px;
+  max-width: 55%;
+  min-width: 0;
+  overflow-wrap: anywhere;
   /* 首屏入场：文案先到，说明与数据条随后，像被「写上去」一样。 */
   animation: enter-up 460ms var(--ease-out) both;
 }
@@ -405,7 +442,6 @@ onMounted(() => {
   animation: enter-fade 340ms var(--ease-out) both;
   animation-delay: 40ms;
 }
-/* 强调色小圆点：给首屏一个视觉起点，也提示这里可以点（作者名是纯文本，不是链接）。 */
 .intro-dot {
   position: relative;
   width: 7px;
@@ -425,8 +461,8 @@ onMounted(() => {
   animation: pulse-ring 3.2s var(--ease-out) infinite;
 }
 .intro-copy h1 {
-  max-width: 620px;
-  font-size: clamp(30px, 3.6vw, 44px);
+  max-width: 15em;
+  font-size: clamp(var(--text-3xl), 3.2vw, var(--text-5xl));
   font-weight: 700;
   line-height: 1.28;
   letter-spacing: -0.03em;
@@ -435,7 +471,7 @@ onMounted(() => {
   animation-delay: 60ms;
 }
 .intro-description {
-  margin-top: 16px;
+  margin-top: 12px;
   max-width: 52ch;
   color: var(--text-secondary);
   font-size: var(--text-sm);
@@ -443,13 +479,11 @@ onMounted(() => {
   animation: enter-up 460ms var(--ease-out) both;
   animation-delay: 110ms;
 }
-/* 数据条：文章数 / 标签数 / 最近更新。用「·」分隔而不是竖线：
-   换行时竖线会在行首留下一道孤零零的竖线，点号则天然属于后一项。 */
 .intro-stats {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
-  gap: 6px 14px;
+  gap: 10px 20px;
   margin-top: 22px;
   animation: enter-fade 420ms var(--ease-out) both;
   animation-delay: 160ms;
@@ -461,19 +495,25 @@ onMounted(() => {
   font-size: var(--text-xs);
 }
 .intro-stat dt {
-  color: var(--text-muted);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-secondary);
+}
+.intro-stat .icon {
+  color: var(--accent);
 }
 .intro-stat dd {
+  font-variant-numeric: tabular-nums;
   color: var(--text-primary);
   font-weight: 600;
 }
-/* 项目之间的分隔不用伪元素圆点：窄屏换行时它会孤零零地落在行首。
-   靠 gap + 「标签弱化、数值加粗」的对比已经足够区分。 */
 /* 封面图占据右半幅；左侧用纸面渐变把文字从图上「推」出来。 */
 .intro-visual {
   position: absolute;
   inset: 0 0 0 auto;
   width: 43%;
+  mask-image: linear-gradient(to right, transparent, black 35%);
 }
 .intro-visual img {
   width: 100%;
@@ -496,32 +536,12 @@ onMounted(() => {
 .intro-shell:not(.intro-shell--cover)::after {
   content: none;
 }
-/* 装饰柔光：两团低饱和的强调色光晕，给纯色纸面一点纵深。
-   只在「无横幅且无封面」时出现，位在文案之下。 */
 .intro-decor {
   position: absolute;
-  z-index: 0;
-  inset: 0;
-  pointer-events: none;
-  background:
-    radial-gradient(46% 78% at 88% 8%, var(--accent-soft), transparent 72%),
-    radial-gradient(
-      38% 64% at 74% 96%,
-      color-mix(in srgb, var(--accent) 6%, transparent),
-      transparent 70%
-    );
-}
-/* 遮罩渐变由**纸面**那一档构成，不是 --surface-secondary：壁纸模式下纸面是实心白，
-   用 --surface-secondary 会在「文案底下的渐变」与「它身后的纸面」之间留一道可见色带。
-   appearance.css 里已有同名规则做同一件事；这里保留一份是为了让 scoped 样式自洽，
-   且只在壁纸模式生效（纯色画布逐像素不变）。 */
-html[data-wallpaper] #selfblog .intro-shell::after {
-  background-image: linear-gradient(
-    90deg,
-    var(--surface-paper) 35%,
-    color-mix(in srgb, var(--surface-paper) 94%, transparent) 57%,
-    color-mix(in srgb, var(--surface-paper) 16%, transparent)
-  );
+  inset: auto 0 0 auto;
+  width: 64%;
+  height: 100%;
+  mask-image: linear-gradient(to right, transparent 4%, black 54%);
 }
 /* ---------------------------------------------------------------------------
    横幅背景（作者在「页面管理 → 首页」里设置）
@@ -594,8 +614,10 @@ html[data-wallpaper] #selfblog .intro-shell::after {
 /* 文字压在图上（居中排布）时才按明暗切换文字颜色。 */
 .intro-shell--banner-centered[data-banner-tone='light'] .intro-copy,
 .intro-shell--banner-centered[data-banner-tone='light'] .intro-description,
-.intro-shell--banner-centered[data-banner-tone='light'] .intro-author {
-  color: var(--text-inverse);
+.intro-shell--banner-centered[data-banner-tone='light'] .intro-author,
+.intro-shell--banner-centered[data-banner-tone='light'] .intro-copy :is(h1, dt, dd, .icon) {
+  color: var(--code-text);
+  text-shadow: 0 1px 4px var(--code-bg);
 }
 /* 横幅自带底图，不再叠那层纸面渐变。 */
 .intro-shell--banner::after {
@@ -607,9 +629,9 @@ html[data-wallpaper] #selfblog .intro-shell::after {
    --------------------------------------------------------------------------- */
 .home-content {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 248px;
-  gap: var(--page-section-gap, 32px);
-  margin-top: var(--page-section-gap, 36px);
+  grid-template-columns: minmax(0, 1fr) 260px;
+  gap: var(--page-section-gap, 26px);
+  margin-top: var(--page-section-gap, 28px);
 }
 .home-content--full {
   grid-template-columns: minmax(0, 1fr);
@@ -629,10 +651,34 @@ html[data-wallpaper] #selfblog .intro-shell::after {
 }
 .section-tools {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 14px;
+  gap: 10px;
 }
-/* 排序分段控件：一枚胶囊底座 + 三个等宽选项。当前档是白底浮起的那一枚。 */
+/* 「随便看看」：轻量胶囊按钮，与排序控件同一行；悬停才用强调色 */
+.random-post {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 36px;
+  padding-inline: 11px;
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-full);
+  background: var(--surface-primary);
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: var(--text-xs);
+  cursor: pointer;
+}
+.random-post:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.random-post:disabled {
+  color: var(--text-muted);
+  cursor: default;
+}
+/* 排序分段控件：一枚胶囊底座 + 三个等宽选项。选中项使用高对比表面。 */
 .sort-switch {
   display: inline-flex;
   gap: 2px;
@@ -657,8 +703,8 @@ html[data-wallpaper] #selfblog .intro-shell::after {
   color: var(--text-primary);
 }
 .sort-switch button.active {
-  background: var(--surface-primary);
-  color: var(--accent);
+  background: var(--contrast-bg);
+  color: var(--contrast-fg);
   font-weight: 600;
   box-shadow: var(--shadow-xs);
 }
@@ -667,18 +713,15 @@ html[data-wallpaper] #selfblog .intro-shell::after {
   align-items: center;
   gap: 10px;
   font-size: var(--text-xl);
+  overflow-wrap: anywhere;
   letter-spacing: -0.02em;
 }
-/* 标题前的强调色短横：给分区一个稳定的视觉锚点。 */
 .section-rule {
-  width: 18px;
-  height: 3px;
+  flex: none;
+  width: 4px;
+  height: 1em;
   border-radius: var(--radius-full);
   background: var(--accent);
-}
-.result-count {
-  color: var(--text-muted);
-  font-size: var(--text-2xs);
 }
 .home-sidebar {
   position: sticky;
@@ -699,9 +742,26 @@ html[data-wallpaper] #selfblog .intro-shell::after {
   box-shadow: var(--shadow-xs);
 }
 .sidebar-block h2 {
-  font-size: var(--text-sm);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--text-base);
   letter-spacing: 0.01em;
   overflow-wrap: anywhere;
+}
+.author-card {
+  position: relative;
+  overflow: hidden;
+}
+.author-card::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(135deg, var(--accent-light), transparent 62%);
+  pointer-events: none;
+}
+.author-card > * {
+  position: relative;
 }
 .author-heading {
   display: flex;
@@ -711,10 +771,12 @@ html[data-wallpaper] #selfblog .intro-shell::after {
 .author-heading img,
 .author-initial {
   display: grid;
-  flex: 0 0 42px;
+  flex: 0 0 50px;
   place-items: center;
-  width: 42px;
-  height: 42px;
+  width: 50px;
+  height: 50px;
+  border: 3px solid var(--surface-primary);
+  box-shadow: var(--shadow-sm);
   object-fit: cover;
   border-radius: var(--radius-full);
   background: var(--accent-light);
@@ -726,10 +788,11 @@ html[data-wallpaper] #selfblog .intro-shell::after {
   min-width: 0;
 }
 .author-role {
-  color: var(--text-muted);
+  margin-top: 2px;
+  color: var(--text-secondary);
   font-size: var(--text-2xs);
 }
-.author-card p {
+.author-card > p {
   margin-block: 15px;
   color: var(--text-secondary);
   font-size: var(--text-xs);
@@ -755,7 +818,8 @@ html[data-wallpaper] #selfblog .intro-shell::after {
   margin-top: 14px;
 }
 .sidebar-tags a {
-  padding: 4px 10px;
+  overflow-wrap: anywhere;
+  padding: 5px 10px;
   border: 1px solid var(--border-light);
   border-radius: var(--radius-full);
   background: var(--surface-tertiary);
@@ -793,9 +857,9 @@ html[data-wallpaper] #selfblog .intro-shell::after {
 }
 .state-panel {
   display: grid;
-  justify-items: start;
-  gap: 16px;
-  padding: 34px 26px;
+  justify-items: center;
+  gap: 12px;
+  padding: 44px 26px;
   border: 1px solid var(--border-light);
   border-radius: var(--radius-xl);
   /* 页面级纸面档：与 .page-frame 同一档，空态不会浮在壁纸上。 */
@@ -839,6 +903,9 @@ html[data-wallpaper] #selfblog .intro-shell::after {
   cursor: default;
 }
 @media (max-width: 960px) {
+  .intro-copy h1 {
+    font-size: var(--text-3xl);
+  }
   .home-content {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -855,9 +922,34 @@ html[data-wallpaper] #selfblog .intro-shell::after {
     padding: 26px 24px;
     border-radius: var(--radius-xl);
   }
-  .intro-copy h1 {
-    font-size: var(--text-3xl);
-    max-width: 95%;
+  .intro-copy {
+    max-width: 100%;
+  }
+  .intro-stats {
+    gap: 8px 12px;
+    margin-top: 16px;
+  }
+  .intro-stat {
+    font-size: var(--text-2xs);
+    gap: 4px;
+  }
+  .intro-stat .icon {
+    display: none;
+  }
+  .intro-decor {
+    position: relative;
+    order: 2;
+    width: calc(100% + 48px);
+    height: auto;
+    margin: -12px -24px -26px;
+    mask-image: linear-gradient(to bottom, transparent, black 23%);
+  }
+  .section-tools {
+    gap: 6px;
+  }
+  .random-post,
+  .sort-switch button {
+    padding-inline: 10px;
   }
   .intro-description {
     max-width: 100%;
@@ -880,6 +972,7 @@ html[data-wallpaper] #selfblog .intro-shell::after {
     order: 2;
     width: 100%;
     height: 168px;
+    mask-image: none;
     overflow: hidden;
     border-radius: var(--radius-lg);
     opacity: 1;
@@ -912,10 +1005,16 @@ html[data-wallpaper] #selfblog .intro-shell::after {
     margin-top: calc(var(--banner-height, 250px) * 0.46);
   }
   .home-content {
-    margin-top: 30px;
+    margin-top: 22px;
   }
   .section-heading h2 {
     font-size: var(--text-lg);
+  }
+}
+@media (max-width: 480px) {
+  .section-tools {
+    width: 100%;
+    justify-content: space-between;
   }
 }
 </style>

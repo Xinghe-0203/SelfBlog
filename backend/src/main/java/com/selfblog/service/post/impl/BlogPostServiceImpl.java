@@ -20,14 +20,19 @@ import com.selfblog.service.content.TopicService;
 import com.selfblog.service.content.TrendingService;
 import com.selfblog.service.post.BlogTagService;
 import com.selfblog.service.post.PostInteractionService;
+import com.selfblog.service.post.PostPublishService;
 import com.selfblog.service.post.PostQueryService;
+import com.selfblog.service.post.PostRevisionService;
+import com.selfblog.service.post.PostTrashService;
 import com.selfblog.service.social.NotificationService;
 import com.selfblog.service.seo.SeoAutoGenerationTrigger;
 import com.selfblog.utils.HtmlSanitizer;
+import com.selfblog.utils.PostContentFingerprint;
 import com.selfblog.vo.post.ArchivePostVO;
 import com.selfblog.vo.post.AdjacentPostVO;
 import com.selfblog.vo.post.PostDetailResponse;
 import com.selfblog.vo.post.PostListResponse;
+import com.selfblog.vo.post.RandomPostVO;
 import com.selfblog.vo.post.RelatedPostVO;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -103,6 +108,15 @@ public class BlogPostServiceImpl extends ServiceImpl<BlogPostMapper, BlogPost> i
     @Autowired
     private SeoAutoGenerationTrigger seoAutoGenerationTrigger;
 
+    @Autowired
+    private PostPublishService postPublishService;
+
+    @Autowired
+    private PostTrashService postTrashService;
+
+    @Autowired
+    private PostRevisionService postRevisionService;
+
     /**
      * 发布后补 SEO 的兜底调用：<b>吞掉一切异常</b>。
      *
@@ -141,6 +155,12 @@ public class BlogPostServiceImpl extends ServiceImpl<BlogPostMapper, BlogPost> i
     public Long createPost(PostCreateRequest request, Long userId, boolean isAdmin) {
         validatePostRequest(request);
 
+        // 置顶权限与排期时间都在写库之前校验；任何一项不合法都不留下半篇文章
+        if (Boolean.TRUE.equals(request.getPinned()) && !isAdmin) {
+            throw new BusinessException(403, "仅管理员可以置顶文章");
+        }
+        LocalDateTime scheduledAt = postPublishService.resolveScheduledAt(request.getScheduledAt());
+
         String sanitizedTitle = htmlSanitizer.sanitizeRichText(request.getTitle());
         String sanitizedSummary = htmlSanitizer.sanitizeRichText(request.getSummary());
         String sanitizedContent = htmlSanitizer.sanitizeMarkdown(request.getContent());
@@ -160,7 +180,12 @@ public class BlogPostServiceImpl extends ServiceImpl<BlogPostMapper, BlogPost> i
         post.setLikeCount(0);
         post.setCommentCount(0);
         post.setCollectCount(0);
-        post.setStatus(PostStatus.PUBLISHED.getValue());
+        // 传了定时时间就是「定时发布中」而不是立即上线；两列必须一起写（见 PostPublishServiceImpl）
+        post.setStatus(scheduledAt != null ? PostStatus.SCHEDULED.getValue() : PostStatus.PUBLISHED.getValue());
+        post.setScheduledAt(scheduledAt);
+        if (Boolean.TRUE.equals(request.getPinned())) {
+            post.setPinnedAt(LocalDateTime.now());
+        }
         post.setCoverUrl(request.getCoverImage());
         if (request.getTopicIds() != null && !request.getTopicIds().isEmpty()) {
             post.setTopicIds(cn.hutool.json.JSONUtil.toJsonStr(request.getTopicIds()));
@@ -172,17 +197,19 @@ public class BlogPostServiceImpl extends ServiceImpl<BlogPostMapper, BlogPost> i
             savePostTags(post.getId(), tagIds);
         }
 
-        // 更新关联话题的计数
-        if (post.getTopicIds() != null && !post.getTopicIds().isEmpty()) {
-            for (Long topicId : parseTopicIds(post.getTopicIds())) {
-                topicMapper.incrementPostCount(topicId);
-            }
+        // 更新关联话题的计数——只对真正上线的文章。定时发布的文章要等后台任务把它改成已发布时才计入，
+        // 否则等待期里 blog_topic.post_count 会虚高（全站统计都按 status = 1 算）。
+        if (post.isPublished()) {
+            incrementTopicCounts(parseTopicIds(post.getTopicIds()));
         }
 
-        log.info("文章创建成功: postId={}, userId={}, title={}", post.getId(), userId, post.getTitle());
+        log.info("文章创建成功: postId={}, userId={}, title={}, status={}", post.getId(), userId, post.getTitle(), post.getStatus());
 
         // 发布即上线：事务提交后再异步补 SEO 元数据（失败静默回落到派生值，不影响本次保存）。
-        fireSeoAfterCommit(post.getId());
+        // 定时文章等真正发布时再补（PostPublishServiceImpl.afterPublish）。
+        if (post.isPublished()) {
+            fireSeoAfterCommit(post.getId());
+        }
         return post.getId();
     }
 
@@ -206,6 +233,9 @@ public class BlogPostServiceImpl extends ServiceImpl<BlogPostMapper, BlogPost> i
         if (userId == null) {
             throw new BusinessException(401, "用户未登录");
         }
+        if (request.getPinned() != null && !isAdmin) {
+            throw new BusinessException(403, "仅管理员可以置顶文章");
+        }
 
         String sanitizedTitle = htmlSanitizer.sanitizeRichText(request.getTitle());
         String sanitizedSummary = htmlSanitizer.sanitizeRichText(request.getSummary());
@@ -228,6 +258,23 @@ public class BlogPostServiceImpl extends ServiceImpl<BlogPostMapper, BlogPost> i
         if (!Objects.equals(userId, post.getUserId()) && !isAdmin) {
             throw new BusinessException(403, "无权修改此文章");
         }
+        // 线上文章不能「悄悄撤回再定时」：定时只对尚未上线的文章有意义
+        LocalDateTime scheduledAt = postPublishService.resolveScheduledAt(request.getScheduledAt());
+        if (scheduledAt != null && post.isPublished()) {
+            throw new BusinessException(400, "已发布的文章不能改为定时发布");
+        }
+        boolean wasPublished = post.isPublished();
+
+        // ---- 修订历史：在改动任何东西之前，把文章现在的样子存一份 ----
+        // 指纹按「这次保存最终会写进去的值」计算：分类没传就保持原值，标签没传就保持原关联。
+        List<Long> currentTagIds = postTagIds(post.getId());
+        List<Long> nextTagIds = tagPayloadPresent && tagIds != null ? tagIds : currentTagIds;
+        String nextCategory = request.getCategory() != null
+                ? htmlSanitizer.sanitizePlainText(request.getCategory()) : post.getCategory();
+        String nextTopicIdsJson = request.getTopicIds() != null && !request.getTopicIds().isEmpty()
+                ? cn.hutool.json.JSONUtil.toJsonStr(request.getTopicIds()) : null;
+        saveRevisionQuietly(post, currentTagIds, PostContentFingerprint.of(sanitizedTitle, sanitizedContent,
+                sanitizedSummary, nextCategory, request.getCoverImage(), nextTopicIdsJson, nextTagIds), userId);
 
         // 先留存旧值（下面会就地覆盖实体字段），供「清空列」判断使用
         String oldTopicIdsJson = post.getTopicIds();
@@ -241,6 +288,16 @@ public class BlogPostServiceImpl extends ServiceImpl<BlogPostMapper, BlogPost> i
         }
         post.setCoverUrl(request.getCoverImage());
 
+        // 置顶：pinned 为 null 表示保持现状
+        if (Boolean.TRUE.equals(request.getPinned()) && post.getPinnedAt() == null) {
+            post.setPinnedAt(LocalDateTime.now());
+        }
+        // 重新排期（或把待审核/已驳回的文章改成定时）。已经在定时的文章没传时间就保持原排期
+        if (scheduledAt != null) {
+            post.setStatus(PostStatus.SCHEDULED.getValue());
+            post.setScheduledAt(scheduledAt);
+        }
+
         // 计算话题变更并更新计数
         Set<Long> oldTopicIds = parseTopicIds(oldTopicIdsJson);
         Set<Long> newTopicIds;
@@ -251,16 +308,19 @@ public class BlogPostServiceImpl extends ServiceImpl<BlogPostMapper, BlogPost> i
             post.setTopicIds(null);
             newTopicIds = java.util.Collections.emptySet();
         }
-        // 减少被移除的话题计数
-        for (Long tid : oldTopicIds) {
-            if (!newTopicIds.contains(tid)) {
-                topicMapper.decrementPostCount(tid);
+        // 话题计数只对已上线的文章维护：未上线的文章从未被计入（上线时由 afterPublish 一次性计入）
+        if (wasPublished) {
+            // 减少被移除的话题计数
+            for (Long tid : oldTopicIds) {
+                if (!newTopicIds.contains(tid)) {
+                    topicMapper.decrementPostCount(tid);
+                }
             }
-        }
-        // 增加新增的话题计数
-        for (Long tid : newTopicIds) {
-            if (!oldTopicIds.contains(tid)) {
-                topicMapper.incrementPostCount(tid);
+            // 增加新增的话题计数
+            for (Long tid : newTopicIds) {
+                if (!oldTopicIds.contains(tid)) {
+                    topicMapper.incrementPostCount(tid);
+                }
             }
         }
 
@@ -270,7 +330,7 @@ public class BlogPostServiceImpl extends ServiceImpl<BlogPostMapper, BlogPost> i
 
         this.updateById(post);
 
-        // 「清空」路径（话题/封面）：updateById 的默认字段策略是 NOT_NULL，null 字段会被
+        // 「清空」路径（话题/封面/置顶/驳回原因）：updateById 的默认字段策略是 NOT_NULL，null 字段会被
         // 从 SET 子句里整个剔除——旧实现 topic_ids 已在实体上置 null，计数也已经减掉了，
         // 但落库时 topic_ids 列被剔除，旧话题数组仍挂在行上，计数与数据从此漂移。
         // cover_url 同理：新封面为 null 时「清除封面」静默失效。
@@ -281,7 +341,9 @@ public class BlogPostServiceImpl extends ServiceImpl<BlogPostMapper, BlogPost> i
         boolean topicsCleared = newTopicIds.isEmpty()
                 && oldTopicIdsJson != null && !oldTopicIdsJson.isEmpty();
         boolean coverCleared = request.getCoverImage() == null && oldCoverUrl != null;
-        if (topicsCleared || coverCleared) {
+        boolean pinCleared = Boolean.FALSE.equals(request.getPinned()) && post.getPinnedAt() != null;
+        boolean rejectReasonCleared = scheduledAt != null && post.getRejectReason() != null;
+        if (topicsCleared || coverCleared || pinCleared || rejectReasonCleared) {
             LambdaUpdateWrapper<BlogPost> clear = new LambdaUpdateWrapper<BlogPost>()
                     .eq(BlogPost::getId, post.getId());
             if (topicsCleared) {
@@ -289,6 +351,13 @@ public class BlogPostServiceImpl extends ServiceImpl<BlogPostMapper, BlogPost> i
             }
             if (coverCleared) {
                 clear.set(BlogPost::getCoverUrl, null);
+            }
+            if (pinCleared) {
+                clear.set(BlogPost::getPinnedAt, null);
+            }
+            if (rejectReasonCleared) {
+                // 被驳回的文章改成定时发布后，旧的驳回原因不再成立
+                clear.set(BlogPost::getRejectReason, null);
             }
             clear.set(BlogPost::getUpdateTime, LocalDateTime.now());
             this.update(null, clear);
@@ -333,25 +402,38 @@ public class BlogPostServiceImpl extends ServiceImpl<BlogPostMapper, BlogPost> i
         if (!Objects.equals(userId, post.getUserId()) && !isAdmin) {
             throw new BusinessException(403, "无权删除此文章");
         }
+        softDeletePost(post, userId);
+        log.info("文章删除成功: postId={}, userId={}, title={}", postId, userId, post.getTitle());
+    }
+
+    /**
+     * 作者删除与管理员删除共用的软删除流程，顺序不能变：
+     * <ol>
+     *   <li>回收站留底（读的还是删除瞬间的原值）；</li>
+     *   <li>清零五个计数，再软删除文章行；</li>
+     *   <li>级联软删子表行；</li>
+     *   <li>回减话题计数（仅已上线的文章曾被计入）。</li>
+     * </ol>
+     */
+    private void softDeletePost(BlogPost post, Long operatorId) {
+        postTrashService.recordDeletion(post, operatorId);
 
         // 先重置计数再软删除：MyBatis-Plus 的逻辑删除会给 UPDATE 追加 AND is_deleted = 0，
         // 软删除之后再更新这些列会匹配 0 行（静默失效）。文章即将删除，五个计数一并清零。
         this.update().set("like_count", 0).set("collect_count", 0)
                 .set("comment_count", 0).set("share_count", 0).set("view_count", 0)
-                .eq("id", postId).update();
+                .eq("id", post.getId()).update();
 
-        this.removeById(postId);
+        this.removeById(post.getId());
 
-        cascadeSoftDeletePostChildren(postId);
+        cascadeSoftDeletePostChildren(post.getId());
 
         // 更新关联话题的计数
-        if (post.getTopicIds() != null && !post.getTopicIds().isEmpty()) {
+        if (post.isPublished() && post.getTopicIds() != null && !post.getTopicIds().isEmpty()) {
             for (Long topicId : parseTopicIds(post.getTopicIds())) {
                 topicMapper.decrementPostCount(topicId);
             }
         }
-
-        log.info("文章删除成功: postId={}, userId={}, title={}", postId, userId, post.getTitle());
     }
 
     /**
@@ -533,24 +615,8 @@ public class BlogPostServiceImpl extends ServiceImpl<BlogPostMapper, BlogPost> i
             throw new BusinessException(404, "文章不存在");
         }
 
-        // 先重置计数再软删除：MyBatis-Plus 的逻辑删除会给 UPDATE 追加 AND is_deleted = 0，
-        // 软删除之后再更新这些列会匹配 0 行（静默失效）。文章即将删除，五个计数一并清零。
-        this.update().set("like_count", 0).set("collect_count", 0)
-                .set("comment_count", 0).set("share_count", 0).set("view_count", 0)
-                .eq("id", postId).update();
-
-        this.update().set("is_deleted", 1).eq("id", postId).update();
-
-        cascadeSoftDeletePostChildren(postId);
-
-        // 计数已在软删除之前清零（见上），此处不再重复更新：软删除后的 UPDATE 会被追加 is_deleted = 0 而匹配 0 行
-
-        // 更新关联话题的计数
-        if (post.getTopicIds() != null && !post.getTopicIds().isEmpty()) {
-            for (Long topicId : parseTopicIds(post.getTopicIds())) {
-                topicMapper.decrementPostCount(topicId);
-            }
-        }
+        // 与作者自删走同一条流程：此前两边各写一份，回收站留底这种新逻辑很容易只加在其中一边
+        softDeletePost(post, adminId);
 
         log.info("管理员删除文章: postId={}, adminId={}, title={}", postId, adminId, post.getTitle());
     }
@@ -623,6 +689,79 @@ public class BlogPostServiceImpl extends ServiceImpl<BlogPostMapper, BlogPost> i
         log.info("文章审核驳回: postId={}, reviewerId={}, reason={}, title={}", postId, reviewerId, reason, post.getTitle());
     }
 
+    // ==================== 修订历史 ====================
+
+    @Override
+    @CacheEvict(value = {CaffeineCacheConfig.TRENDING_CACHE, CaffeineCacheConfig.STATS_CACHE,
+            CaffeineCacheConfig.CATEGORY_CACHE, CaffeineCacheConfig.FEED_CACHE}, allEntries = true)
+    @Transactional(rollbackFor = Exception.class)
+    public PostDetailResponse restoreRevision(Long postId, Long revisionId, Long userId, boolean isAdmin) {
+        PostRevision revision = postRevisionService.requireRevision(postId, revisionId);
+        BlogPost post = this.getById(postId);
+        if (post == null) {
+            throw new BusinessException(404, "文章不存在");
+        }
+        if (!Objects.equals(userId, post.getUserId()) && !isAdmin) {
+            throw new BusinessException(403, "无权修改此文章");
+        }
+
+        PostCreateRequest request = new PostCreateRequest();
+        request.setId(postId);
+        request.setTitle(revision.getTitle());
+        request.setContent(revision.getContent());
+        request.setSummary(revision.getSummary());
+        request.setCategory(revision.getCategory());
+        request.setCoverImage(revision.getCoverUrl());
+        request.setTopicIds(BlogPost.parseTopicIds(revision.getTopicIds()));
+        // 修订之后被删掉的标签不再还原（关联一个不存在的标签会让标签页指向空内容）
+        request.setTagIds(existingTagIds(revision.getTagIds()));
+
+        // 以文章作者的身份走正常更新流程：它会先给「当前状态」再存一条修订（所以这次恢复本身也可以撤销），
+        // 再重建标签/话题关联。这里是类内自调用，不经过代理——事务与缓存驱逐由本方法自己的注解负责。
+        updatePost(request, post.getUserId(), true);
+        log.info("文章恢复到修订：postId={}, revisionId={}, revisionNo={}, operatorId={}",
+                postId, revisionId, revision.getRevisionNo(), userId);
+        return postQueryService.getPostDetail(postId);
+    }
+
+    /**
+     * 保存修订历史，<b>吞掉一切异常</b>。
+     *
+     * <p>修订历史只是「改坏了还能找回来」的安全网。它写不进去最常见的场景是 MySQL 老库升级时
+     * 没有执行 {@code migration-selfblog.sql}（缺表），此时文章保存必须照常成功。
+     * 快照方法本身不带事务注解，因此这里的异常不会把外层事务标记成只能回滚。</p>
+     */
+    private void saveRevisionQuietly(BlogPost post, List<Long> currentTagIds, String nextFingerprint, Long operatorId) {
+        try {
+            postRevisionService.saveRevisionIfChanged(post, currentTagIds, nextFingerprint, operatorId);
+        } catch (RuntimeException e) {
+            log.error("保存修订历史失败（不影响本次保存）：postId={}", post.getId(), e);
+        }
+    }
+
+    /** 文章当前的标签 ID。 */
+    private List<Long> postTagIds(Long postId) {
+        return blogPostTagMapper.selectList(new LambdaQueryWrapper<BlogPostTag>()
+                        .select(BlogPostTag::getTagId)
+                        .eq(BlogPostTag::getPostId, postId))
+                .stream().map(BlogPostTag::getTagId).filter(Objects::nonNull).toList();
+    }
+
+    /** 从修订里记录的标签 JSON 中筛出仍然存在的标签 ID。 */
+    private List<Long> existingTagIds(String tagIdsJson) {
+        List<Long> recorded = BlogPost.parseTopicIds(tagIdsJson);
+        if (recorded.isEmpty()) {
+            return List.of();
+        }
+        return blogTagMapper.selectBatchIds(recorded).stream().map(BlogTag::getId).toList();
+    }
+
+    private void incrementTopicCounts(Set<Long> topicIds) {
+        for (Long topicId : topicIds) {
+            topicMapper.incrementPostCount(topicId);
+        }
+    }
+
     // ==================== 委托方法 — 查询 ====================
 
     @Override
@@ -641,6 +780,12 @@ public class BlogPostServiceImpl extends ServiceImpl<BlogPostMapper, BlogPost> i
     @Transactional(readOnly = true)
     public List<RelatedPostVO> getRelatedPosts(Long postId) {
         return postQueryService.getRelatedPosts(postId);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public RandomPostVO getRandomPublishedPost() {
+        return postQueryService.getRandomPublishedPost();
     }
 
     @Override

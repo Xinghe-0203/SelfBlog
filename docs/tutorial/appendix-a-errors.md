@@ -216,29 +216,27 @@ The signing key's size is 240 bits which is not secure enough for the JWS HS256 
 【现象】三个典型症状。其一，登录后签名校验失败（见 E-B14），排查发现 `JWT_SECRET` 的值里**带着一对双引号**。其二，明明在系统环境变量里设置了 `DB_PASSWORD`，应用却连不上数据库，用的是 `.env` 里的旧值。其三，`.env` 明明放在「项目某处」，应用却说找不到：
 
 ```text
-[Dotenv] 未找到 .env 文件，已跳过（请参考 .env.example 配置）
+[Dotenv] 未找到 .env 文件，将使用系统环境变量或默认值
 ```
 
-【原因】SelfBlog 的 `.env` **不是** shell/dotenv 语义，而是 `config/DotenvConfig.java`（一个 `EnvironmentPostProcessor`，通过 `META-INF/spring/org.springframework.boot.env.EnvironmentPostProcessor.imports` 注册）用 Java `Properties` 语法解析的。四个后果：
+【原因】`SelfBlogApplication.main` 在启动 Spring 前调用 `DotenvConfig.load()`，用 Java `Properties` 语法解析 `.env`。排查时请检查以下四点。
 
 1. **不要加引号**。`Properties` 把 `JWT_SECRET="abc...def"` 这一整行按 `=` 切开，值为 `"abc...def"` **含引号共 34 字节**。shell 的「引号会被剥掉」心智模型在这里不成立。
 2. **查找顺序**：先看工作目录（`user.dir`，即你启动应用的目录，通常是 `backend/`），再退到用户主目录（`user.home`）。放在别处的 `.env` 不会被读到。
-3. **文件值会 `System.setProperty` 成 JVM 系统属性**，而 Spring 的属性源排序里 systemProperties 高于操作系统环境变量——所以 `.env` 文件里的值**优先于**你在系统层面设置的同名环境变量。这本意是方便本地开发覆盖，但如果你习惯用系统变量注入密码，就会出现「我明明改了系统变量它不生效」的灵异事件。
+3. **同一个键的优先级**从高到低依次为 JVM 的 `-D` 参数、`.env` 和系统环境变量。文件中的 `SPRING_PROFILES_ACTIVE=prod` 会映射到 `spring.profiles.active`。
 4. 好消息：解析用 `Files.newBufferedReader(envPath, StandardCharsets.UTF_8)`，中文值（如 `ADMIN_NICKNAME=站长`）不会乱码——不要被「Properties 默认 ISO-8859-1」的老知识吓到。
 
 【解法】对着检查单逐条核对：
 
 ```properties
 # backend/.env —— Properties 语法：key=value，不要引号，不要行尾分号
-JWT_SECRET=这里放至少32字节的随机串
-ADMIN_PASSWORD=至少12位的管理员密码
-DB_TYPE=sqlite
+JWT_SECRET=这里填写至少32个字符的随机密钥
+ADMIN_PASSWORD=这里填写12至50个字符的初始密码
 ```
 
 - 值不加引号、不加分号；
-- 想用系统环境变量时，把 `.env` 里的同名行**删掉**（而不是注释——注释行确实会被跳过，但删除更干脆）；
-- 文件放在 `backend/` 下（工作目录）或用户主目录；
-- 敏感键（`DB_PASSWORD`、`JWT_SECRET`、`MAIL_PASSWORD`、`DB_USERNAME`）会被 DotenvConfig 特殊处理，日志不会明文打印它们。
+- 想用系统环境变量时，删除或注释掉 `.env` 里的同名行。
+- 将文件放在启动目录或用户主目录。排查时可查看日志中的加载路径，切勿输出密钥。
 
 【预防】把三条规则写进快速开始文档：**不加引号、放 backend/ 下、文件值会覆盖系统变量**。CI 从不依赖 `.env`（GitHub Actions 用 job 级环境变量），所以 CI 与本机行为不一致时，第一件事就是 diff 本机 `.env` 与 CI 的变量表。
 

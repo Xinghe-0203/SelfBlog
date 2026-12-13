@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { createMemoryHistory, createRouter } from 'vue-router'
-import { createPinia } from 'pinia'
+import { createPinia, setActivePinia } from 'pinia'
 import PostEdit from '../PostEdit.vue'
 import { postApi } from '@/api/post'
 import { tagApi } from '@/api/tag'
@@ -9,6 +9,8 @@ import { mediaApi } from '@/api/media'
 import { seoApi } from '@/api/seo'
 import { llmApi } from '@/api/llm'
 import { toast } from '@/utils/toast'
+import { useUserStore } from '@/stores/user'
+import type { User } from '@/types'
 
 /**
  * 编辑器冒烟测试只覆盖已有动作（草稿 / 发布 / 封面 / 标签），
@@ -21,7 +23,12 @@ vi.mock('@/api/post', () => ({
     saveDraft: vi.fn(),
     createPost: vi.fn(),
     updatePost: vi.fn(),
-    deleteDraft: vi.fn()
+    deleteDraft: vi.fn(),
+    listRevisions: vi.fn(),
+    getRevision: vi.fn(),
+    restoreRevision: vi.fn(),
+    deleteRevision: vi.fn(),
+    publishNow: vi.fn()
   }
 }))
 vi.mock('@/api/tag', () => ({ tagApi: { getTagList: vi.fn() } }))
@@ -109,7 +116,7 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-async function setup(path = '/admin/write') {
+async function setup(path = '/admin/write', options: { admin?: boolean } = {}) {
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [
@@ -120,11 +127,24 @@ async function setup(path = '/admin/write') {
     ]
   })
   await router.push(path)
+  const pinia = createPinia()
+  // 置顶开关只对管理员显示：测试要在 mount 之前把当前用户写进 store
+  setActivePinia(pinia)
+  if (options.admin) {
+    useUserStore().user = {
+      id: 1,
+      username: 'admin',
+      nickname: '管理员',
+      avatar: '',
+      email: 'admin@example.com',
+      role: 'admin'
+    } satisfies User
+  }
   const wrapper = mount(
     { template: '<RouterView />' },
     {
       attachTo: document.body,
-      global: { plugins: [createPinia(), router], stubs: { teleport: true, transition: true } }
+      global: { plugins: [pinia, router], stubs: { teleport: true, transition: true } }
     }
   )
   await flushPromises()
@@ -864,5 +884,88 @@ describe('author editor smoke coverage', () => {
     expect((wrapper.get('.content-input').element as HTMLTextAreaElement).value).toBe(
       '正文\n\n[锚点文字](/post/123)'
     )
+  })
+
+  // ==================== 置顶 / 定时发布 / 历史版本 ====================
+
+  it('marks the pinned flag in the publish payload for admins only', async () => {
+    const { wrapper } = await setup('/admin/write', { admin: true })
+    await fillPost(wrapper)
+    await wrapper.get('[data-action="toggle-pin"]').setValue(true)
+    await wrapper.get('.header-actions .btn-primary').trigger('click')
+    await wrapper.get('.modal-footer .btn-primary').trigger('click')
+    await flushPromises()
+
+    expect(vi.mocked(postApi.createPost).mock.calls[0]?.[0]).toMatchObject({ pinned: true })
+  })
+
+  it('schedules a new article with an ISO time and shows the scheduled state', async () => {
+    const { wrapper } = await setup()
+    await fillPost(wrapper)
+    // 非管理员看不到置顶开关，但定时发布人人可用
+    expect(wrapper.find('[data-action="toggle-pin"]').exists()).toBe(false)
+
+    const tomorrow = new Date(Date.now() + 24 * 60 * 60 * 1000)
+    const pad = (value: number) => String(value).padStart(2, '0')
+    const localValue = `${tomorrow.getFullYear()}-${pad(tomorrow.getMonth() + 1)}-${pad(tomorrow.getDate())}T${pad(tomorrow.getHours())}:${pad(tomorrow.getMinutes())}`
+    await wrapper.get('[data-action="schedule-input"]').setValue(localValue)
+    await wrapper.get('[data-action="schedule"]').trigger('click')
+    await wrapper.get('.modal-footer .btn-primary').trigger('click')
+    await flushPromises()
+
+    const payload = vi.mocked(postApi.createPost).mock.calls[0]?.[0] as { scheduledAt?: string }
+    expect(payload.scheduledAt).toBeDefined()
+    // datetime-local 的值按浏览器本地时区解析，组件发出的就是它的 ISO 形式
+    expect(new Date(payload.scheduledAt as string).getTime()).toBe(new Date(localValue).getTime())
+    expect(wrapper.text()).toContain('定时发布中')
+  })
+
+  it('lists revisions and restores a chosen one back into the form', async () => {
+    vi.mocked(postApi.listRevisions).mockResolvedValue(
+      response([
+        {
+          id: 11,
+          postId: 9,
+          revisionNo: 2,
+          title: '旧标题',
+          charCount: 8,
+          createTime: '2026-11-01T10:00:00'
+        }
+      ])
+    )
+    vi.mocked(postApi.restoreRevision).mockResolvedValue(
+      response({
+        id: 9,
+        title: '旧标题',
+        content: '旧正文',
+        summary: '',
+        category: 'tech',
+        coverImage: '',
+        tags: [],
+        status: 1,
+        viewCount: 1,
+        likeCount: 0,
+        commentCount: 0,
+        collectCount: 0,
+        shareCount: 0
+      })
+    )
+
+    const { wrapper } = await setup('/admin/edit/9')
+    await wrapper.get('[data-action="open-history"]').trigger('click')
+    await flushPromises()
+    expect(String(vi.mocked(postApi.listRevisions).mock.calls[0]?.[0])).toBe('9')
+    expect(wrapper.text()).toContain('旧标题')
+    expect(wrapper.text()).toContain('v2')
+
+    await wrapper.get('.history-actions .btn-secondary').trigger('click')
+    await wrapper.get('.modal-footer .btn-primary').trigger('click')
+    await flushPromises()
+
+    expect(String(vi.mocked(postApi.restoreRevision).mock.calls[0]?.[0])).toBe('9')
+    expect(vi.mocked(postApi.restoreRevision).mock.calls[0]?.[1]).toBe(11)
+    expect(wrapper.get<HTMLInputElement>('.title-input').element.value).toBe('旧标题')
+    expect(wrapper.get<HTMLTextAreaElement>('.content-input').element.value).toBe('旧正文')
+    expect(wrapper.find('.history-panel').exists()).toBe(false)
   })
 })

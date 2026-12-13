@@ -48,4 +48,13 @@ public class PostCreateRequest {
     @Schema(description = "封面图片URL")
     @Size(max = 500, message = "封面图片地址不能超过500字符")
     private String coverImage;
+
+    @Schema(description = "是否置顶。只有管理员可以设置；不传（null）表示保持现状")
+    private Boolean pinned;
+
+    @Schema(description = "定时发布时间（ISO-8601，如 2026-12-13T09:00:00+08:00）。"
+            + "创建时传入则文章进入「定时发布中」而不是立即发布；更新时不传表示保持现状，"
+            + "已发布的文章不能再改为定时发布")
+    @Size(max = 40, message = "定时发布时间格式不正确")
+    private String scheduledAt;
 }

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.selfblog.mapper.PostRevisionMapper">
+
+    <!-- 取某篇文章当前最大的修订号；可移植语句，没有方言差异。 -->
+    <select id="selectMaxRevisionNo" resultType="java.lang.Integer">
+        SELECT MAX(revision_no) FROM post_revision WHERE post_id = #{postId}
+    </select>
+
+</mapper>

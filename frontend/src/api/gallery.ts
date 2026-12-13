@@ -73,5 +73,23 @@ export const galleryApi = {
     caption: string | null
   ): Promise<ApiResponse> {
     return api.put(`/admin/albums/${albumId}/photos/${photoId}`, { caption })
+  },
+
+  /** 把某张照片设为相册封面。 */
+  setCover(albumId: number, photoId: number): Promise<ApiResponse> {
+    return api.put(`/admin/albums/${albumId}/cover/${photoId}`)
+  },
+
+  /** 清除自定义封面，展示回落到第一张照片。 */
+  clearCover(albumId: number): Promise<ApiResponse> {
+    return api.delete(`/admin/albums/${albumId}/cover`)
+  },
+
+  /**
+   * 重排相册照片：提交**整份顺序**（必须恰好包含该相册全部照片的 ID）。
+   * 整份提交是幂等的；前移/后移只是前端把当前列表调整好再整份交给后端。
+   */
+  reorderPhotos(albumId: number, photoIds: number[]): Promise<ApiResponse> {
+    return api.put(`/admin/albums/${albumId}/photos/order`, { photoIds })
   }
 }

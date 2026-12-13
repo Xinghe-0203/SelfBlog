@@ -14,7 +14,8 @@ vi.mock('@/api/public-interactions', () => ({
   publicInteractionApi: {
     getAdminComments: vi.fn(),
     updateCommentStatus: vi.fn(),
-    deleteComment: vi.fn()
+    deleteComment: vi.fn(),
+    replyToComment: vi.fn()
   }
 }))
 vi.mock('@/api/llm', () => ({
@@ -67,6 +68,50 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks()
+})
+
+describe('author reply', () => {
+  it('posts a reply as the site owner and refreshes the list', async () => {
+    vi.mocked(publicInteractionApi.replyToComment).mockResolvedValue(response(99))
+    const wrapper = await setup()
+
+    const input = wrapper.findAll('[data-action="reply-input"]')[0]
+    await input!.setValue('  谢谢关注，资料已经发你了  ')
+    await wrapper.findAll('[data-action="reply-submit"]')[0]!.trigger('click')
+    await flushPromises()
+
+    expect(publicInteractionApi.replyToComment).toHaveBeenCalledWith(5, '谢谢关注，资料已经发你了')
+    // 刷新列表：回复成功后重新拉取（新回复会作为 isAuthor=1 的独立行出现）
+    expect(publicInteractionApi.getAdminComments).toHaveBeenCalledTimes(2)
+  })
+
+  it('does not offer a reply box on an existing author reply', async () => {
+    vi.mocked(publicInteractionApi.getAdminComments).mockResolvedValue(
+      response({
+        records: [
+          {
+            id: 7,
+            postId: 9,
+            postTitle: '测试文章',
+            nickname: '站长',
+            content: '回复内容',
+            status: 1,
+            isAuthor: 1,
+            parentId: 5,
+            createTime: '2026-10-22 11:00:00'
+          }
+        ],
+        total: 1,
+        size: 20,
+        current: 1,
+        pages: 1
+      })
+    )
+    const wrapper = await setup()
+
+    expect(wrapper.find('[data-action="reply-input"]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('作者回复')
+  })
 })
 
 describe('comment AI moderation', () => {

@@ -22,6 +22,7 @@ import com.selfblog.vo.post.ArchivePostVO;
 import com.selfblog.vo.post.AdjacentPostVO;
 import com.selfblog.vo.post.PostDetailResponse;
 import com.selfblog.vo.post.PostListResponse;
+import com.selfblog.vo.post.RandomPostVO;
 import com.selfblog.vo.post.RelatedPostVO;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -46,6 +47,18 @@ public class PostQueryServiceImpl extends ServiceImpl<BlogPostMapper, BlogPost> 
     private String dbType;
 
     private boolean isSqlite() { return "sqlite".equalsIgnoreCase(dbType); }
+
+    /**
+     * 「最新」列表的排序：置顶文章在前，多篇置顶之间后置顶的在前；其余按发布时间倒序，
+     * 最后用 id 兜底，让同秒发布的文章分页顺序稳定。
+     *
+     * <p>为什么用 CASE 表达式而不是直接 {@code ORDER BY pinned_at DESC}：{@code pinned_at} 为 NULL
+     * 时的排序位置 SQLite / MySQL（NULL 最小，DESC 时排最后）与 H2（NULL 最大，DESC 时排最前）
+     * 正好相反，必须显式归一。为什么写成 {@code last(...)}：LambdaQueryWrapper 只能按实体列排序，
+     * 放不进表达式；分页插件的 COUNT 优化会自动剥掉 ORDER BY，不会拖慢总数查询。</p>
+     */
+    static final String PINNED_FIRST_ORDER =
+            " ORDER BY CASE WHEN pinned_at IS NULL THEN 1 ELSE 0 END ASC, pinned_at DESC, create_time DESC, id DESC";
 
     /**
      * 自身的代理引用：getTagsMapByPostIds / getTagsByPostId 上标了 @Cacheable，
@@ -131,6 +144,8 @@ public class PostQueryServiceImpl extends ServiceImpl<BlogPostMapper, BlogPost> 
         response.setStatus(post.getStatus());
         response.setCreateTime(post.getCreateTime());
         response.setUpdateTime(post.getUpdateTime());
+        response.setPinnedAt(post.getPinnedAt());
+        response.setScheduledAt(post.getScheduledAt());
         response.setCoverImage(post.getCoverUrl());
 
         SysUser user = sysUserMapper.selectById(post.getUserId());
@@ -207,11 +222,12 @@ public class PostQueryServiceImpl extends ServiceImpl<BlogPostMapper, BlogPost> 
                     wrapper.orderByDesc(BlogPost::getLikeCount);
                     break;
                 default:
-                    wrapper.orderByDesc(BlogPost::getCreateTime);
+                    // 默认就是「最新」：置顶优先（见 PINNED_FIRST_ORDER）
+                    wrapper.last(PINNED_FIRST_ORDER);
                     break;
             }
         } else {
-            wrapper.orderByDesc(BlogPost::getCreateTime);
+            wrapper.last(PINNED_FIRST_ORDER);
         }
 
         IPage<BlogPost> postPage = this.page(page, wrapper);
@@ -405,7 +421,10 @@ public class PostQueryServiceImpl extends ServiceImpl<BlogPostMapper, BlogPost> 
         Page<BlogPost> page = new Page<>(request.getPageNum(), request.getPageSize());
 
         LambdaQueryWrapper<BlogPost> wrapper = new LambdaQueryWrapper<>();
-        wrapper.ne(BlogPost::getIsDeleted, 1);
+        // 列表页只展示标题/摘要/状态/计数，从不渲染正文：整列不取，既省数据库 I/O 也省响应体。
+        // 单篇正文上限 30 万字符，原来每页把 10 篇全文都读出来再序列化出去。
+        wrapper.select(BlogPost.class, field -> !"content".equals(field.getColumn()))
+                .ne(BlogPost::getIsDeleted, 1);
 
         if (request.getKeyword() != null && !request.getKeyword().trim().isEmpty()) {
             String pattern = SqlLikeUtils.containsPattern(request.getKeyword().trim());
@@ -415,6 +434,13 @@ public class PostQueryServiceImpl extends ServiceImpl<BlogPostMapper, BlogPost> 
         }
         if (request.getStatus() != null) {
             wrapper.eq(BlogPost::getStatus, request.getStatus());
+        }
+        if (request.getPinned() != null) {
+            if (request.getPinned()) {
+                wrapper.isNotNull(BlogPost::getPinnedAt);
+            } else {
+                wrapper.isNull(BlogPost::getPinnedAt);
+            }
         }
         if (request.getUserId() != null) {
             wrapper.eq(BlogPost::getUserId, request.getUserId());
@@ -450,7 +476,7 @@ public class PostQueryServiceImpl extends ServiceImpl<BlogPostMapper, BlogPost> 
 
         IPage<PostDetailResponse> result = new Page<>(postPage.getCurrent(), postPage.getSize(), postPage.getTotal());
         result.setRecords(posts.stream()
-                .map(post -> convertToDetailResponse(post, userMap.get(post.getUserId()), postTagsMap.get(post.getId()), topicNameMap.get(post.getTopicId())))
+                .map(post -> convertToListItemResponse(post, userMap.get(post.getUserId()), postTagsMap.get(post.getId()), topicNameMap.get(post.getTopicId())))
                 .collect(Collectors.toList()));
 
         return result;
@@ -661,6 +687,7 @@ public class PostQueryServiceImpl extends ServiceImpl<BlogPostMapper, BlogPost> 
         response.setCollectCount(post.getCollectCount());
         response.setShareCount(post.getShareCount());
         response.setCreateTime(post.getCreateTime());
+        response.setPinnedAt(post.getPinnedAt());
         response.setCoverImage(post.getCoverUrl());
         if (post.getTopicIds() != null && !post.getTopicIds().isEmpty()) {
             List<Long> ids = BlogPost.parseTopicIds(post.getTopicIds());
@@ -710,6 +737,8 @@ public class PostQueryServiceImpl extends ServiceImpl<BlogPostMapper, BlogPost> 
         response.setRejectReason(post.getRejectReason());
         response.setCreateTime(post.getCreateTime());
         response.setUpdateTime(post.getUpdateTime());
+        response.setPinnedAt(post.getPinnedAt());
+        response.setScheduledAt(post.getScheduledAt());
         response.setCoverImage(post.getCoverUrl());
         response.setTopicId(post.getTopicId());
         response.setTopicName(topicName);
@@ -727,6 +756,16 @@ public class PostQueryServiceImpl extends ServiceImpl<BlogPostMapper, BlogPost> 
         PostDetailResponse response = new PostDetailResponse();
         setCommonPostFields(response, post, user, tags, topicName);
         response.setContent(post.getContent());
+        return response;
+    }
+
+    /**
+     * 后台文章列表条目：与详情响应同一类型，但<b>不带正文</b>（content 保持 null，
+     * 序列化时被 non_null 策略省略）。列表页从不渲染正文；要读全文请走单篇详情接口。
+     */
+    private PostDetailResponse convertToListItemResponse(BlogPost post, SysUser user, List<PostDetailResponse.TagVO> tags, String topicName) {
+        PostDetailResponse response = new PostDetailResponse();
+        setCommonPostFields(response, post, user, tags, topicName);
         return response;
     }
 
@@ -913,6 +952,34 @@ public class PostQueryServiceImpl extends ServiceImpl<BlogPostMapper, BlogPost> 
                 ? summary.substring(0, RELATED_SUMMARY_LIMIT) : summary);
         vo.setCoverUrl(post.getCoverUrl());
         vo.setCreateTime(post.getCreateTime());
+        return vo;
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public RandomPostVO getRandomPublishedPost() {
+        long total = this.count(new LambdaQueryWrapper<BlogPost>()
+                .eq(BlogPost::getStatus, PostStatus.PUBLISHED.getValue()));
+        if (total <= 0) {
+            throw new BusinessException(404, "还没有已发布的文章");
+        }
+        // 随机 offset 而不是 ORDER BY RAND()：MySQL 的 RAND()、SQLite 的 RANDOM()、H2 的 RAND()
+        // 是三个不同的函数，写进共享语句就无法一份 SQL 跑三种数据库。总数 + 随机页号是等价的
+        // 抽样，而且能复用同一份分页语句（排序固定为「最新 → id」，保证每篇都可达）。
+        int offset = java.util.concurrent.ThreadLocalRandom.current()
+                .nextInt((int) Math.min(total, Integer.MAX_VALUE));
+        List<BlogPost> picked = page(new Page<>(offset + 1, 1, false), new LambdaQueryWrapper<BlogPost>()
+                        .select(BlogPost::getId, BlogPost::getTitle)
+                        .eq(BlogPost::getStatus, PostStatus.PUBLISHED.getValue())
+                        .orderByDesc(BlogPost::getCreateTime)
+                        .orderByDesc(BlogPost::getId))
+                .getRecords();
+        if (picked.isEmpty()) {
+            throw new BusinessException(404, "还没有已发布的文章");
+        }
+        RandomPostVO vo = new RandomPostVO();
+        vo.setId(picked.get(0).getId());
+        vo.setTitle(picked.get(0).getTitle());
         return vo;
     }
 

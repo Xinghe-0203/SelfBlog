@@ -2,17 +2,25 @@ package com.selfblog.controller.post;
 
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.selfblog.annotation.RequiresAuth;
+import com.selfblog.common.exception.BusinessException;
 import com.selfblog.common.result.Result;
 import com.selfblog.dto.post.PostAdvancedSearchRequest;
 import com.selfblog.dto.post.PostCreateRequest;
 import com.selfblog.dto.post.PostQueryRequest;
 import com.selfblog.dto.post.SaveDraftRequest;
+import com.selfblog.dto.post.SchedulePostRequest;
+import com.selfblog.entity.BlogPost;
 import com.selfblog.service.post.BlogPostService;
+import com.selfblog.service.post.PostPublishService;
+import com.selfblog.service.post.PostRevisionService;
+import com.selfblog.utils.LogUtils;
 import com.selfblog.utils.SecurityUtils;
 import com.selfblog.vo.post.ArchivePostVO;
 import com.selfblog.vo.post.AdjacentPostVO;
 import com.selfblog.vo.post.PostDetailResponse;
 import com.selfblog.vo.post.PostListResponse;
+import com.selfblog.vo.post.PostRevisionVO;
+import com.selfblog.vo.post.RandomPostVO;
 import com.selfblog.vo.post.RelatedPostVO;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -41,20 +49,23 @@ public class BlogPostController {
     private static final Logger log = LoggerFactory.getLogger(BlogPostController.class);
 
     private final BlogPostService blogPostService;
+    private final PostPublishService postPublishService;
+    private final PostRevisionService postRevisionService;
 
     /**
-     * 获取用户标识：优先用userId，未登录用指纹（IP + User-Agent组合）
-     * 注意：IP可能被伪造，但结合User-Agent会增加伪造成本
+     * 获取浏览量去重用的访客标识：登录用户用 userId，未登录用「客户端 IP + User-Agent」。
+     *
+     * <p>IP 必须与限流、审计、访客埋点同源，都走 {@link LogUtils#getClientIp}：
+     * 它以真实 TCP 对端为信任起点解析代理头。此前这里直接读 {@code getRemoteAddr()}，
+     * 而 {@code ForwardedHeaderFilter} 会用（任何人都能伪造的）转发头改写这个值——
+     * 同一篇文章换一个伪造的 IP 就能无限刷浏览量。</p>
      */
     private String getUserIdentifier(HttpServletRequest request) {
         Long userId = SecurityUtils.getCurrentUserIdOrNull();
         if (userId != null) {
             return "user-" + userId;
         }
-        String ip = request.getRemoteAddr();
-        if (ip == null || ip.isEmpty()) {
-            ip = "unknown";
-        }
+        String ip = LogUtils.getClientIp(request);
         String userAgent = request.getHeader("User-Agent");
         if (userAgent == null || userAgent.isEmpty()) {
             userAgent = "unknown";
@@ -135,6 +146,15 @@ public class BlogPostController {
     @GetMapping("/{id}/related")
     public Result<List<RelatedPostVO>> getRelatedPosts(@PathVariable Long id) {
         return Result.success(blogPostService.getRelatedPosts(id));
+    }
+
+    /**
+     * 随机取一篇已发布文章（「随便看看」入口，公开只读）。
+     */
+    @Operation(summary = "随机一文")
+    @GetMapping("/random")
+    public Result<RandomPostVO> getRandomPost() {
+        return Result.success(blogPostService.getRandomPublishedPost());
     }
 
     /**
@@ -268,5 +288,97 @@ public class BlogPostController {
         Long userId = SecurityUtils.getCurrentUserId();
         IPage<PostListResponse> result = blogPostService.getMyPosts(userId, page, pageSize);
         return Result.success(result);
+    }
+
+    // ==================== 定时发布 ====================
+
+    /**
+     * 把文章改为定时发布（作者本人或管理员）。
+     *
+     * <p>已发布的文章会被服务层拒绝：定时只对尚未上线的文章有意义。</p>
+     */
+    @RequiresAuth
+    @Operation(summary = "定时发布")
+    @PutMapping("/{id}/schedule")
+    public Result<Void> schedulePost(@PathVariable Long id, @Valid @RequestBody SchedulePostRequest request) {
+        postPublishService.schedule(id, postPublishService.resolveScheduledAt(request.getScheduledAt()),
+                SecurityUtils.getCurrentUserId(), SecurityUtils.isCurrentUserAdmin());
+        return Result.success(null);
+    }
+
+    /**
+     * 立即发布一篇定时中的文章，不再等到预定时间。
+     */
+    @RequiresAuth
+    @Operation(summary = "立即发布定时文章")
+    @PutMapping("/{id}/publish-now")
+    public Result<Void> publishNow(@PathVariable Long id) {
+        postPublishService.publishNow(id, SecurityUtils.getCurrentUserId(), SecurityUtils.isCurrentUserAdmin());
+        return Result.success(null);
+    }
+
+    // ==================== 修订历史 ====================
+
+    /**
+     * 文章的修订历史（新的在前，不带正文）。
+     */
+    @RequiresAuth
+    @Operation(summary = "获取修订历史")
+    @GetMapping("/{id}/revisions")
+    public Result<List<PostRevisionVO>> listRevisions(@PathVariable Long id) {
+        requireRevisionAccess(id);
+        return Result.success(postRevisionService.listRevisions(id));
+    }
+
+    /**
+     * 单条修订（带正文，用于对比与预览）。
+     */
+    @RequiresAuth
+    @Operation(summary = "获取单条修订")
+    @GetMapping("/{id}/revisions/{revisionId}")
+    public Result<PostRevisionVO> getRevision(@PathVariable Long id, @PathVariable Long revisionId) {
+        requireRevisionAccess(id);
+        return Result.success(postRevisionService.getRevision(id, revisionId));
+    }
+
+    /**
+     * 把文章恢复到某一条修订。
+     */
+    @RequiresAuth
+    @Operation(summary = "恢复到某条修订")
+    @PutMapping("/{id}/revisions/{revisionId}/restore")
+    public Result<PostDetailResponse> restoreRevision(@PathVariable Long id, @PathVariable Long revisionId) {
+        PostDetailResponse detail = blogPostService.restoreRevision(id, revisionId,
+                SecurityUtils.getCurrentUserId(), SecurityUtils.isCurrentUserAdmin());
+        return Result.success(detail);
+    }
+
+    /**
+     * 删除一条修订。
+     */
+    @RequiresAuth
+    @Operation(summary = "删除修订")
+    @DeleteMapping("/{id}/revisions/{revisionId}")
+    public Result<Void> deleteRevision(@PathVariable Long id, @PathVariable Long revisionId) {
+        requireRevisionAccess(id);
+        postRevisionService.deleteRevision(id, revisionId);
+        return Result.success(null);
+    }
+
+    /**
+     * 修订历史只给文章作者本人或管理员看：别人的文章（多作者模式下）的修订里可能含未发布正文。
+     */
+    private void requireRevisionAccess(Long postId) {
+        BlogPost post = blogPostService.getById(postId);
+        if (post == null) {
+            throw new BusinessException(404, "文章不存在");
+        }
+        if (SecurityUtils.isCurrentUserAdmin()) {
+            return;
+        }
+        Long userId = SecurityUtils.getCurrentUserId();
+        if (userId == null || !userId.equals(post.getUserId())) {
+            throw new BusinessException(403, "无权查看此文章的修订历史");
+        }
     }
 }

@@ -1,6 +1,7 @@
 package com.selfblog.service.site.impl;
 
 import com.selfblog.config.cache.CaffeineCacheConfig;
+import com.selfblog.dto.site.TrackVisitorRequest;
 import com.selfblog.mapper.BlogPostMapper;
 import com.selfblog.mapper.VisitorEventMapper;
 import com.selfblog.service.site.VisitorService;
@@ -13,6 +14,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.cache.CacheManager;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -25,6 +27,7 @@ import java.util.function.Function;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -130,6 +133,63 @@ class VisitorDashboardSummaryTest {
                 .collect(Collectors.toMap(VisitorSummaryVO.TopPage::getPath, VisitorSummaryVO.TopPage::getViews));
         assertEquals(1L, counts.get("/c"));
         assertEquals(1L, counts.get("/d"));
+    }
+
+    @Test
+    @DisplayName("Top 来源：只统计最近 30 天的外部域名，按次数降序")
+    void topSourcesAggregateExternalHostsWithinTheWindow() {
+        LocalDateTime inWindow = today.atTime(10, 0);
+        LocalDateTime outOfWindow = today.minusDays(40).atTime(10, 0);
+        jdbc.update("INSERT INTO visitor_event(visitor_hash, ip_hash, page_path, referrer_host, create_time) VALUES(?,?,?,?,?)",
+                "h-1", "h-1", "/x1", "news.example.com", inWindow);
+        jdbc.update("INSERT INTO visitor_event(visitor_hash, ip_hash, page_path, referrer_host, create_time) VALUES(?,?,?,?,?)",
+                "h-2", "h-2", "/x2", "news.example.com", inWindow);
+        jdbc.update("INSERT INTO visitor_event(visitor_hash, ip_hash, page_path, referrer_host, create_time) VALUES(?,?,?,?,?)",
+                "h-3", "h-3", "/x3", "www.blog.example.com", inWindow);
+        jdbc.update("INSERT INTO visitor_event(visitor_hash, ip_hash, page_path, referrer_host, create_time) VALUES(?,?,?,?,?)",
+                "h-4", "h-4", "/x4", "old.example.com", outOfWindow);
+        jdbc.update("INSERT INTO visitor_event(visitor_hash, ip_hash, page_path, referrer_host, create_time) VALUES(?,?,?,NULL,?)",
+                "h-5", "h-5", "/x5", inWindow);
+
+        VisitorSummaryVO summary = visitorService.getSummary();
+        List<VisitorSummaryVO.TopSource> sources = summary.getTopSources();
+        assertEquals(2, sources.size(), "40 天前的来源与直接访问都不计入");
+        assertEquals("news.example.com", sources.get(0).getHost());
+        assertEquals(2, sources.get(0).getViews());
+        assertEquals("www.blog.example.com", sources.get(1).getHost());
+        assertEquals(1, sources.get(1).getViews());
+    }
+
+    @Test
+    @DisplayName("埋点：外部来源记域名、站内跳转与非法 Referer 都不记")
+    void trackStoresExternalHostAndDropsOwnSiteReferrers() {
+        var settingsCache = caches.getCache(CaffeineCacheConfig.SITE_SETTINGS_CACHE);
+        if (settingsCache != null) settingsCache.clear();
+
+        MockHttpServletRequest request = new MockHttpServletRequest();
+        request.setServerName("blog.example.com");
+        request.setRemoteAddr("198.51.100.7");
+
+        visitorService.track(trackRequest("track-visitor-01", "/p1", "https://news.example.com/post/1?x=1"), request);
+        visitorService.track(trackRequest("track-visitor-02", "/p2", "https://blog.example.com/other"), request);
+        visitorService.track(trackRequest("track-visitor-03", "/p3", "not a url"), request);
+
+        assertEquals("news.example.com", jdbc.queryForObject(
+                "SELECT referrer_host FROM visitor_event WHERE page_path = '/p1'", String.class));
+        assertNull(jdbc.queryForObject(
+                "SELECT referrer_host FROM visitor_event WHERE page_path = '/p2'", String.class),
+                "站内跳转不是来源");
+        assertNull(jdbc.queryForObject(
+                "SELECT referrer_host FROM visitor_event WHERE page_path = '/p3'", String.class),
+                "解析不出域名的 Referer 记为 null");
+    }
+
+    private TrackVisitorRequest trackRequest(String visitorId, String path, String referrer) {
+        TrackVisitorRequest request = new TrackVisitorRequest();
+        request.setVisitorId(visitorId);
+        request.setPath(path);
+        request.setReferrer(referrer);
+        return request;
     }
 
     @Test

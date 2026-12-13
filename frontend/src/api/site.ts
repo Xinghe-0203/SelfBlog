@@ -12,12 +12,16 @@ export interface VisitorSummary {
   articleViews: number
   daily: Array<{ date: string; visitors: number; pageViews: number }>
   topPages: Array<{ path: string; views: number }>
+  /** 近 30 天的来源域名 Top 8（外部来源；直接访问/站内跳转不计） */
+  topSources: Array<{ host: string; views: number }>
 }
 
 export interface VisitorRecord {
   id: number
   visitor: string
   network: string
+  /** 来源域名；直接访问/站内跳转为空 */
+  referrerHost?: string
   userAgent: string
   path: string
   referrer?: string

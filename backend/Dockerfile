@@ -67,7 +67,7 @@ ENV SERVER_PORT=8825 \
 EXPOSE 8825
 
 # 数据库就绪由 Compose 的 depends_on: condition: service_healthy 负责，
-# 应用自身仍会在启动时校验 JWT_SECRET / ADMIN_PASSWORD / 数据库配置。
+# 单机默认启动无需 .env，自动生成的密钥保存在 /app/data/.selfblog 下。
 #
 # 探针端口必须与 SERVER_PORT 一致：这里用 CMD 的 shell 形式读 ${SERVER_PORT:-8825}，
 # 避免「应用实际监听 8888、探针打 8825」导致容器被判不健康并反复重启。

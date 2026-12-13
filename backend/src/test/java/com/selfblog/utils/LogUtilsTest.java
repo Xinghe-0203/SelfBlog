@@ -1,5 +1,6 @@
 package com.selfblog.utils;
 
+import jakarta.servlet.http.HttpServletRequestWrapper;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -25,6 +26,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * {@code X-Forwarded-For} 来控制限流桶、审计 IP 与访客哈希输入。本测试随之更新到新契约，
  * 并显式断言「默认不再信任私有网段」。配置注入通过
  * {@link LogUtils#configureTrustedProxies(String)} 模拟 {@code TrustedProxyConfig} 的启动行为。</p>
+ *
+ * <p><b>2026-12-12（客户端 IP 可伪造，已用真实请求复现）</b>：{@code server.forward-headers-strategy=framework}
+ * 让 Spring 的 {@code ForwardedHeaderFilter} 无条件用转发头改写 {@code getRemoteAddr()}，上面的白名单
+ * 判断因此拿到的是攻击者填的值。现在 {@link LogUtils#getClientIp} 拆开包装链取真实对端，
+ * 并对 {@code X-Forwarded-For} 从右向左解析（经真实过滤器的复现见
+ * {@code ForwardedHeaderFilterClientIpTest}）。本测试覆盖纯函数层面的新契约。</p>
  */
 class LogUtilsTest {
 
@@ -76,15 +83,62 @@ class LogUtilsTest {
         assertEquals("0.0.0.0", LogUtils.getClientIp(request));
     }
 
-    // ==================== 可信来源：代理头生效，取第一个合法 IP ====================
+    // ==================== 可信来源：沿 X-Forwarded-For 从右向左解析 ====================
+    //
+    // 2026-12-12 起不再「取第一个合法 IP」：nginx 的 $proxy_add_x_forwarded_for 会把客户端
+    // 自带的 X-Forwarded-For 拼在最左边，最左一节完全由客户端控制。旧规则等于让客户端
+    // 自己指定限流桶与审计 IP。现在从右向左跳过仍在白名单里的代理，第一个非可信地址才是客户端。
 
     @Test
-    @DisplayName("可信代理下取 X-Forwarded-For 列表中的第一个合法 IP")
-    void trustedProxyUsesFirstValidIpInXForwardedFor() {
+    @DisplayName("可信代理下从右向左解析 X-Forwarded-For：最左一节（客户端可伪造）不采信")
+    void trustedProxyWalksXForwardedForRightToLeft() {
+        // "6.6.6.6" 是客户端自带的伪造值，"203.0.113.9" 才是代理看到的真实对端。
         MockHttpServletRequest request = request("127.0.0.1");
-        request.addHeader("X-Forwarded-For", "203.0.113.9, 10.0.0.1");
+        request.addHeader("X-Forwarded-For", "6.6.6.6, 203.0.113.9");
 
         assertEquals("203.0.113.9", LogUtils.getClientIp(request));
+    }
+
+    @Test
+    @DisplayName("链上已登记的可信代理会被继续跳过，直到第一个非可信地址")
+    void whitelistedHopsInTheChainAreSkipped() {
+        LogUtils.configureTrustedProxies("127.0.0.0/8,10.0.0.0/8");
+        // 127.0.0.1（直连对端）→ 10.0.0.1（第二层代理，已登记）→ 203.0.113.9（客户端）
+        MockHttpServletRequest registered = request("127.0.0.1");
+        registered.addHeader("X-Forwarded-For", "198.51.100.1, 203.0.113.9, 10.0.0.1");
+        assertEquals("203.0.113.9", LogUtils.getClientIp(registered));
+
+        // 未登记的中间代理不会被越过：它就是应用能确信的最近一跳（安全的失败方向）。
+        LogUtils.configureTrustedProxies(null);
+        MockHttpServletRequest unregistered = request("127.0.0.1");
+        unregistered.addHeader("X-Forwarded-For", "198.51.100.1, 203.0.113.9, 10.0.0.1");
+        assertEquals("10.0.0.1", LogUtils.getClientIp(unregistered));
+    }
+
+    @Test
+    @DisplayName("最右一节非法时解析在此止步：回退到对端地址，不越过它去相信左边的值")
+    void trustedProxyStopsAtInvalidRightMostHop() {
+        MockHttpServletRequest request = request("127.0.0.1");
+        request.addHeader("X-Forwarded-For", "203.0.113.9, garbage");
+
+        assertEquals("127.0.0.1", LogUtils.getClientIp(request));
+    }
+
+    @Test
+    @DisplayName("X-Forwarded-For 里带端口或方括号的写法会被规整成纯地址")
+    void forwardedForPortAndBracketNotationIsNormalized() {
+        MockHttpServletRequest withPort = request("127.0.0.1");
+        withPort.addHeader("X-Forwarded-For", "203.0.113.9:8443");
+        assertEquals("203.0.113.9", LogUtils.getClientIp(withPort));
+
+        MockHttpServletRequest bracketed = request("127.0.0.1");
+        bracketed.addHeader("X-Forwarded-For", "[2001:db8::1]:443");
+        assertEquals("2001:db8::1", LogUtils.getClientIp(bracketed));
+
+        // 纯 IPv6 字面量（多个冒号）不能被当成「IPv4:端口」截断。
+        MockHttpServletRequest plainV6 = request("127.0.0.1");
+        plainV6.addHeader("X-Forwarded-For", "2001:db8::2");
+        assertEquals("2001:db8::2", LogUtils.getClientIp(plainV6));
     }
 
     @Test
@@ -129,6 +183,60 @@ class LogUtilsTest {
         MockHttpServletRequest realIp = request("127.0.0.1");
         realIp.addHeader("X-Real-IP", "203.0.113.32");
         assertEquals("203.0.113.32", LogUtils.getClientIp(realIp));
+    }
+
+    @Test
+    @DisplayName("X-Forwarded-For 整段不可用（全是 unknown）时才退到单跳代理头")
+    void singleHopHeadersAreOnlyAFallback() {
+        MockHttpServletRequest request = request("127.0.0.1");
+        request.addHeader("X-Forwarded-For", "unknown, unknown");
+        request.addHeader("X-Real-IP", "203.0.113.33");
+
+        assertEquals("203.0.113.33", LogUtils.getClientIp(request));
+    }
+
+    // ==================== 请求包装链：以最内层请求为准 ====================
+
+    @Test
+    @DisplayName("包装器改写了 getRemoteAddr 并隐藏转发头时，仍以最内层请求为准")
+    void wrappedRequestIsUnwrappedToTheRawPeer() {
+        MockHttpServletRequest raw = request("10.44.193.36");
+        raw.addHeader("X-Forwarded-For", "203.0.113.9");
+
+        // 模拟 ForwardedHeaderFilter 的包装：改写对端地址 + 对下游隐藏转发头（双层嵌套）。
+        HttpServletRequestWrapper spoofing = new HttpServletRequestWrapper(new HttpServletRequestWrapper(raw)) {
+            @Override
+            public String getRemoteAddr() {
+                return "203.0.113.9";
+            }
+
+            @Override
+            public String getHeader(String name) {
+                return "X-Forwarded-For".equalsIgnoreCase(name) ? null : super.getHeader(name);
+            }
+        };
+
+        assertEquals("203.0.113.9", spoofing.getRemoteAddr(), "前提：包装器确实改写了地址");
+        assertEquals("10.44.193.36", LogUtils.getClientIp(spoofing),
+                "非可信直连对端的伪造头必须被忽略");
+        assertEquals(raw, LogUtils.unwrap(spoofing));
+    }
+
+    @Test
+    @DisplayName("Tomcat RemoteIpValve 记录的原始对端地址优先于被改写的 getRemoteAddr")
+    void tomcatValveAttributeIsPreferredAsTheRawPeer() {
+        MockHttpServletRequest raw = request("203.0.113.70");
+        raw.setAttribute("org.apache.tomcat.remoteAddr", "127.0.0.1");
+        raw.addHeader("X-Forwarded-For", "198.51.100.8");
+
+        assertEquals("198.51.100.8", LogUtils.getClientIp(raw));
+    }
+
+    @Test
+    @DisplayName("短写法的 IPv6 地址（如环回 ::1）是合法地址，不应落到占位值")
+    void shortIpv6LiteralsAreValidAddresses() {
+        assertEquals("::1", LogUtils.getClientIp(request("::1")));
+        assertEquals("fe80::1", LogUtils.getClientIp(request("fe80::1")));
     }
 
     @Test

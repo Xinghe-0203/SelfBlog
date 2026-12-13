@@ -53,3 +53,9 @@ logging:
     org.springframework.security: WARN
     org.springframework.web: WARN
     org.mybatis: WARN
+
+# 定时发布任务在测试里关闭：后台线程会在断言之间把测试刚插入的定时文章发布掉，
+# 也会周期性地清空测试依赖的缓存。定时发布本身由 PostPublishServiceImpl 的单元/集成测试直接调用验证。
+app:
+  scheduled-publish:
+    enabled: false

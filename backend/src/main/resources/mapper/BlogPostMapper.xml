@@ -50,11 +50,13 @@
     <!-- 统计每日新增文章数。
          别名必须双引号：H2（测试 profile）会把不带引号的别名折叠成大写，Map 的键就变成
          DATE/COUNT，StatisticsServiceImpl 里 row.get("date")/row.get("count") 直接 NPE，
-         后台统计接口在 H2 上 500。SQLite/MySQL 保留原样，所以生产环境看不到这个问题。 -->
+         后台统计接口在 H2 上 500。SQLite/MySQL 保留原样，所以生产环境看不到这个问题。
+         ORDER BY 必须写聚合表达式而不是别名：MySQL 默认（未开 ANSI_QUOTES）把 "date" 当成
+         字符串常量，等于按常量排序、顺序没有任何保证（与 VisitorEventMapper 同一教训）。 -->
     <select id="countPostsGroupByDate" resultType="java.util.Map">
         SELECT DATE(create_time) as "date", COUNT(*) as "count" FROM blog_post
         WHERE create_time &gt;= #{since} AND is_deleted = 0
-        GROUP BY DATE(create_time) ORDER BY "date"
+        GROUP BY DATE(create_time) ORDER BY DATE(create_time)
     </select>
 
     <!-- 访客看板「文章总浏览量」：聚合下推到数据库，替代全量行内存求和。
@@ -62,5 +64,91 @@
     <select id="sumPublishedPostViews" resultType="java.lang.Long">
         SELECT COALESCE(SUM(view_count), 0) FROM blog_post WHERE is_deleted = 0 AND status = 1
     </select>
+
+    <!-- ==================== 回收站 ====================
+         BlogPost 带 @TableLogic，BaseMapper 会自动追加 is_deleted = 0；
+         下面这些语句专门处理「已删除」的行，所以每条都显式写 is_deleted 条件。
+         全部是无 databaseId 的可移植语句：三种数据库共用一份。 -->
+
+    <select id="selectIncludingDeleted" resultType="com.selfblog.entity.BlogPost">
+        SELECT id, user_id, title, summary, cover_url, content, topic_ids, category, view_count, like_count,
+               comment_count, collect_count, share_count, status, reviewer_id, review_time, reject_reason,
+               pinned_at, scheduled_at, create_time, update_time, is_deleted
+        FROM blog_post WHERE id = #{id}
+    </select>
+
+    <update id="restoreFromTrash">
+        UPDATE blog_post
+        SET is_deleted = 0, pinned_at = NULL, update_time = #{restoreTime}
+        <if test="restoreCounts">
+            , view_count = #{viewCount}, like_count = #{likeCount}, comment_count = #{commentCount}
+            , collect_count = #{collectCount}, share_count = #{shareCount}
+        </if>
+        WHERE id = #{id} AND is_deleted = 1
+    </update>
+
+    <!-- 列表页只需要标题/摘要/计数，不取 content（单篇正文上限 30 万字符）。
+         deleted_at 取快照；本功能上线之前删除的文章没有快照，退回用文章行的 update_time 近似。
+         计数同理：软删除时会把行上的计数清零，原值只在快照里。 -->
+    <select id="selectTrashPage" resultType="com.selfblog.vo.post.TrashPostVO">
+        SELECT p.id, p.user_id, p.title, p.summary, p.cover_url, p.category, p.status, p.topic_ids, p.create_time,
+               COALESCE(m.view_count, p.view_count) AS view_count,
+               COALESCE(m.like_count, p.like_count) AS like_count,
+               COALESCE(m.comment_count, p.comment_count) AS comment_count,
+               COALESCE(m.collect_count, p.collect_count) AS collect_count,
+               COALESCE(m.share_count, p.share_count) AS share_count,
+               COALESCE(m.deleted_at, p.update_time) AS deleted_at,
+               m.deleted_by AS deleted_by
+        FROM blog_post p
+        LEFT JOIN post_trash_meta m ON m.post_id = p.id
+        WHERE p.is_deleted = 1
+        <if test="keyword != null">
+            AND p.title LIKE #{keyword} ESCAPE '!'
+        </if>
+        ORDER BY COALESCE(m.deleted_at, p.update_time) DESC, p.id DESC
+    </select>
+
+    <update id="reviveComments">
+        UPDATE blog_comment SET is_deleted = 0
+        WHERE is_deleted = 1 AND id IN
+        <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+    </update>
+
+    <update id="reviveLikes">
+        UPDATE blog_like SET is_deleted = 0
+        WHERE is_deleted = 1 AND id IN
+        <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+    </update>
+
+    <update id="reviveCollects">
+        UPDATE blog_collect SET is_deleted = 0
+        WHERE is_deleted = 1 AND id IN
+        <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+    </update>
+
+    <!-- 彻底删除：物理删除关联行。表名不来自用户输入——调用方传的是 PostTrashService 里的常量，
+         这里再用 <choose> 逐个枚举一遍，等于参数里出现任何别的字符串都拼不出合法 SQL。 -->
+    <delete id="purgePostChildren">
+        DELETE FROM
+        <choose>
+            <when test="table == 'blog_comment'">blog_comment</when>
+            <when test="table == 'blog_like'">blog_like</when>
+            <when test="table == 'blog_collect'">blog_collect</when>
+            <when test="table == 'blog_post_tag'">blog_post_tag</when>
+            <when test="table == 'blog_share'">blog_share</when>
+            <when test="table == 'blog_post_media'">blog_post_media</when>
+            <when test="table == 'guest_comment'">guest_comment</when>
+            <when test="table == 'anonymous_post_like'">anonymous_post_like</when>
+            <when test="table == 'post_seo'">post_seo</when>
+            <when test="table == 'post_revision'">post_revision</when>
+            <when test="table == 'post_trash_meta'">post_trash_meta</when>
+            <otherwise>never_delete_from_here</otherwise>
+        </choose>
+        WHERE post_id = #{postId}
+    </delete>
+
+    <delete id="purgePostRow">
+        DELETE FROM blog_post WHERE id = #{id} AND is_deleted = 1
+    </delete>
 
 </mapper>

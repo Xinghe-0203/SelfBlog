@@ -23,7 +23,7 @@ CREATE TABLE IF NOT EXISTS sys_user (
     username VARCHAR(50) NOT NULL,
     password VARCHAR(255) NOT NULL,
     nickname VARCHAR(50),
-    avatar VARCHAR(500),
+    avatar VARCHAR(255),
     cover_image VARCHAR(500),
     bio VARCHAR(500),
     email VARCHAR(100),
@@ -63,6 +63,8 @@ CREATE TABLE IF NOT EXISTS blog_post (
     reviewer_id BIGINT,
     review_time TIMESTAMP NULL,
     reject_reason VARCHAR(500),
+    pinned_at TIMESTAMP NULL,
+    scheduled_at TIMESTAMP NULL,
     create_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     update_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     is_deleted INT DEFAULT 0
@@ -391,9 +393,11 @@ CREATE TABLE IF NOT EXISTS visitor_event (
     user_agent VARCHAR(500),
     page_path VARCHAR(255) NOT NULL,
     referrer VARCHAR(500),
+    referrer_host VARCHAR(255),
     create_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS idx_visitor_event_time ON visitor_event (create_time);
+CREATE INDEX IF NOT EXISTS idx_visitor_event_host_time ON visitor_event (referrer_host, create_time);
 CREATE INDEX IF NOT EXISTS idx_visitor_event_visitor_time ON visitor_event (visitor_hash, create_time);
 CREATE INDEX IF NOT EXISTS idx_visitor_event_path_time ON visitor_event (page_path, create_time);
 
@@ -414,9 +418,12 @@ CREATE TABLE IF NOT EXISTS guest_comment (
     nickname VARCHAR(80) NOT NULL,
     content CLOB NOT NULL,
     status INT DEFAULT 1,
+    parent_id BIGINT,
+    is_author INT DEFAULT 0,
     create_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS idx_guest_comment_post ON guest_comment (post_id, status, create_time);
+CREATE INDEX IF NOT EXISTS idx_guest_comment_parent ON guest_comment (parent_id);
 
 CREATE TABLE IF NOT EXISTS photo_album (
     id BIGINT AUTO_INCREMENT PRIMARY KEY,
@@ -455,3 +462,39 @@ CREATE TABLE IF NOT EXISTS post_seo (
     update_time TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS idx_post_seo_generated_at ON post_seo (generated_at);
+
+-- 回收站快照：文章软删除时会清零五个计数并软删关联行，这里记下删除瞬间的原值，恢复时原样放回。
+CREATE TABLE IF NOT EXISTS post_trash_meta (
+    post_id BIGINT PRIMARY KEY,
+    deleted_by BIGINT,
+    deleted_at TIMESTAMP NOT NULL,
+    view_count BIGINT DEFAULT 0,
+    like_count INT DEFAULT 0,
+    comment_count INT DEFAULT 0,
+    collect_count INT DEFAULT 0,
+    share_count INT DEFAULT 0,
+    topic_ids VARCHAR(500),
+    tag_ids CLOB,
+    comment_ids CLOB,
+    like_ids CLOB,
+    collect_ids CLOB
+);
+
+-- 修订历史：每次保存文章前，把「改之前的样子」存一份（每篇文章只保留最近若干条）。
+CREATE TABLE IF NOT EXISTS post_revision (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    post_id BIGINT NOT NULL,
+    revision_no INT NOT NULL,
+    title VARCHAR(255) NOT NULL,
+    content CLOB NOT NULL,
+    summary VARCHAR(500),
+    category VARCHAR(50),
+    cover_url VARCHAR(500),
+    topic_ids VARCHAR(500),
+    tag_ids CLOB,
+    content_hash CHAR(64) NOT NULL,
+    char_count INT DEFAULT 0,
+    created_by BIGINT,
+    create_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT uk_post_revision_no UNIQUE (post_id, revision_no)
+);

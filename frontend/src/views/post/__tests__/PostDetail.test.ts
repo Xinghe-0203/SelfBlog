@@ -21,7 +21,9 @@ vi.mock('@/api/public-interactions', () => ({
     createComment: vi.fn()
   }
 }))
-vi.mock('@/utils/toast', () => ({ toast: { success: vi.fn(), warning: vi.fn(), error: vi.fn() } }))
+vi.mock('@/utils/toast', () => ({
+  toast: { success: vi.fn(), warning: vi.fn(), error: vi.fn(), info: vi.fn() }
+}))
 enableAutoUnmount(afterEach)
 let frames: FrameRequestCallback[] = []
 const post: Post = {
@@ -52,6 +54,10 @@ beforeEach(() => {
     configurable: true,
     value: 3000
   })
+  // 阅读位置记忆会写 localStorage：每条用例前清掉，避免跨用例互相影响
+  for (const key of Object.keys(localStorage)) {
+    if (key.startsWith('edu_read-position-')) localStorage.removeItem(key)
+  }
   vi.mocked(postApi.getPostById).mockResolvedValue(response(post))
   vi.mocked(postApi.getAdjacentPosts).mockResolvedValue(response({ prev: null, next: null }))
   vi.mocked(postApi.getRelated).mockResolvedValue(response([]))
@@ -163,15 +169,100 @@ describe('reader layout and preserved interactions', () => {
     await wrapper.get('.like-action').trigger('click')
     await flushPromises()
     expect(wrapper.get('.like-action').text()).toContain('已点赞')
-    await wrapper.get('.comment-form input').setValue('  读者  ')
+    await wrapper.get('.comment-form label input').setValue('  读者  ')
     await wrapper.get('.comment-form textarea').setValue('  一段留言  ')
     await wrapper.get('.comment-form').trigger('submit')
     await flushPromises()
-    expect(publicInteractionApi.createComment).toHaveBeenCalledWith({
-      postId: 1,
-      nickname: '读者',
-      content: '一段留言'
-    })
+    // 反垃圾要求：带上打开表单的时间戳与蜜罐字段（真实用户留空）
+    const payload = vi.mocked(publicInteractionApi.createComment).mock.calls[0]?.[0]
+    expect(payload).toMatchObject({ postId: 1, nickname: '读者', content: '一段留言', website: '' })
+    expect(typeof payload?.startedAt).toBe('number')
+    expect(wrapper.get<HTMLInputElement>('.comment-honeypot').element.value).toBe('')
+  })
+
+  it('renders author replies nested under their parent comment', async () => {
+    vi.mocked(publicInteractionApi.getComments).mockResolvedValue(
+      response({
+        records: [
+          {
+            id: 1,
+            postId: 1,
+            nickname: '甲',
+            content: '顶层留言',
+            status: 1,
+            createTime: '2026-10-16T10:00:00',
+            replies: [
+              {
+                id: 2,
+                postId: 1,
+                nickname: '站长',
+                content: '谢谢你的留言',
+                status: 1,
+                isAuthor: 1,
+                parentId: 1,
+                createTime: '2026-10-16T11:00:00'
+              }
+            ]
+          }
+        ],
+        total: 1,
+        pages: 1,
+        size: 10,
+        current: 1
+      })
+    )
+
+    const wrapper = await setup()
+    expect(wrapper.get('.reader-comment').text()).toContain('顶层留言')
+    expect(wrapper.get('.reader-reply').text()).toContain('谢谢你的留言')
+    expect(wrapper.get('.reader-reply').text()).toContain('作者')
+    // 蜜罐输入框存在于表单里（可见性由 CSS 隐藏），供反垃圾识别机器人
+    expect(wrapper.find('.comment-honeypot').exists()).toBe(true)
+  })
+
+  it('navigates with J/K, ignores typing targets and toggles the shortcut help', async () => {
+    vi.mocked(postApi.getAdjacentPosts).mockResolvedValue(
+      response({
+        prev: { id: 3, title: '上一篇' },
+        next: { id: 2, title: '下一篇' }
+      })
+    )
+    const { wrapper, router } = await setupWithContent(post.content)
+    await flushPromises()
+
+    // J = 下一篇（相邻文章里更新的一篇）
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'j', bubbles: true }))
+    await flushPromises()
+    expect(router.currentRoute.value.fullPath).toBe('/post/2')
+
+    // 在输入框里敲 K：属于正常输入，不触发翻篇
+    const current = router.currentRoute.value.fullPath
+    await wrapper.get('.comment-form textarea').trigger('keydown', { key: 'k' })
+    expect(router.currentRoute.value.fullPath).toBe(current)
+
+    // ? 打开帮助，Esc 关闭
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: '?', bubbles: true }))
+    await flushPromises()
+    expect(wrapper.find('.shortcuts-panel').exists()).toBe(true)
+    expect(wrapper.text()).toContain('键盘快捷键')
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await flushPromises()
+    expect(wrapper.find('.shortcuts-panel').exists()).toBe(false)
+  })
+
+  it('restores the last reading position of the same article', async () => {
+    const scrollTo = vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
+    localStorage.setItem('edu_read-position-1', '0.5')
+
+    await setupWithContent(post.content)
+    await flushPromises()
+
+    // 文档高 3000、视口 1000：0.5 的比例对应 top = 1000
+    expect(scrollTo).toHaveBeenCalled()
+    const calls = scrollTo.mock.calls
+    const lastCall = calls[calls.length - 1]?.[0] as ScrollToOptions | undefined
+    expect(lastCall?.top).toBe(1000)
   })
 
   it('keeps loaded comments and the page cursor when loading more fails', async () => {

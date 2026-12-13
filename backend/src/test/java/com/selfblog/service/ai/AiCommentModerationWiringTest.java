@@ -78,6 +78,8 @@ class AiCommentModerationWiringTest {
         request.setVisitorId(VISITOR_ID);
         request.setNickname("访客甲");
         request.setContent(content);
+        // 反垃圾闸门要求「打开留言框到提交至少 3 秒」：用例模拟成 10 秒前打开
+        request.setStartedAt(System.currentTimeMillis() - 10_000L);
         return request;
     }
 

@@ -11,10 +11,10 @@ import {
   useSiteStore,
   type SiteSettings
 } from '@/stores/site'
-import type { Post, Tag } from '@/types'
+import type { Post, TagWithCount } from '@/types'
 
-vi.mock('@/api/post', () => ({ postApi: { getPostList: vi.fn() } }))
-vi.mock('@/api/tag', () => ({ tagApi: { getTagList: vi.fn() } }))
+vi.mock('@/api/post', () => ({ postApi: { getPostList: vi.fn(), getRandomPost: vi.fn() } }))
+vi.mock('@/api/tag', () => ({ tagApi: { getTagsWithCounts: vi.fn() } }))
 enableAutoUnmount(afterEach)
 const post: Post = {
   id: 1,
@@ -36,7 +36,7 @@ const page = (posts: Post[]) => ({
 beforeEach(() => {
   vi.resetAllMocks()
   vi.mocked(postApi.getPostList).mockResolvedValue(page([post]))
-  vi.mocked(tagApi.getTagList).mockResolvedValue({ code: 200, message: 'ok', data: [] })
+  vi.mocked(tagApi.getTagsWithCounts).mockResolvedValue({ code: 200, message: 'ok', data: [] })
 })
 async function setup(path = '/', settings: Partial<SiteSettings> = {}) {
   const pinia = createPinia()
@@ -59,6 +59,55 @@ async function setup(path = '/', settings: Partial<SiteSettings> = {}) {
 }
 
 describe('home spatial introduction and article list', () => {
+  it('uses the landscape only without a cover and avoids repeating the first thumbnail', async () => {
+    const empty = await setup()
+    expect(empty.wrapper.find('.intro-decor').exists()).toBe(true)
+    vi.mocked(postApi.getPostList).mockResolvedValue(
+      page([{ ...post, coverImage: '/uploads/a.jpg' }])
+    )
+    const { wrapper } = await setup()
+    expect(wrapper.find('.intro-decor').exists()).toBe(false)
+    expect(wrapper.findAll('img[src="/uploads/a.jpg"]')).toHaveLength(1)
+    const minimal = await setup('/', { homeHeroStyle: 'minimal' })
+    expect(minimal.wrapper.get('.row-cover img').attributes('src')).toBe('/uploads/a.jpg')
+  })
+
+  it('keeps the newest date when an older post is pinned or a reader changes pages', async () => {
+    vi.mocked(postApi.getPostList).mockResolvedValueOnce(
+      page([
+        { ...post, pinnedAt: '2026-11-16' },
+        { ...post, id: 2, createTime: '2026-11-03T08:00:00' }
+      ])
+    )
+    const { wrapper, router } = await setup()
+    expect(wrapper.get('.intro-stats').text()).toContain('2026年11月03日')
+    await router.push('/?page=2')
+    await flushPromises()
+    expect(wrapper.get('.intro-stats').text()).toContain('2026年11月03日')
+  })
+
+  it('jumps to a random published post and ignores a failed pick', async () => {
+    vi.mocked(postApi.getRandomPost).mockResolvedValue({
+      code: 200,
+      message: 'ok',
+      data: { id: 42, title: '随机的一篇' }
+    })
+    const { wrapper, router } = await setup()
+
+    await wrapper.get('[data-action="random-post"]').trigger('click')
+    await flushPromises()
+    expect(postApi.getRandomPost).toHaveBeenCalledTimes(1)
+    // 路由是 catch-all 占位：能断言 push 的目标路径
+    expect(router.currentRoute.value.fullPath).toBe('/post/42')
+
+    // 取不到（例如全站还没有已发布文章）时只提示，不跳转
+    vi.mocked(postApi.getRandomPost).mockRejectedValueOnce(new Error('empty'))
+    const before = router.currentRoute.value.fullPath
+    await wrapper.get('[data-action="random-post"]').trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.fullPath).toBe(before)
+  })
+
   it('uses the configured introduction rather than a duplicate brand heading', async () => {
     const { wrapper } = await setup()
     expect(wrapper.get('h1').text()).toBe('我想认真记录的事情')
@@ -141,6 +190,22 @@ describe('resolveSidebarOrder', () => {
 })
 
 describe('home article sorting', () => {
+  it('requests just one page when both sort and page change, including history navigation', async () => {
+    const { router, wrapper } = await setup('/?page=2')
+    await wrapper.findAll('.sort-switch button')[1]?.trigger('click')
+    await flushPromises()
+    expect(postApi.getPostList).toHaveBeenCalledTimes(2)
+    expect(postApi.getPostList).toHaveBeenLastCalledWith({ pageNum: 1, pageSize: 9, sort: 'hot' })
+    await router.push('/?page=2')
+    await flushPromises()
+    expect(postApi.getPostList).toHaveBeenCalledTimes(3)
+    expect(postApi.getPostList).toHaveBeenLastCalledWith({
+      pageNum: 2,
+      pageSize: 9,
+      sort: 'latest'
+    })
+  })
+
   it('switches the list to the chosen sort and keeps it in the URL', async () => {
     const { wrapper, router } = await setup()
     expect(postApi.getPostList).toHaveBeenLastCalledWith({
@@ -199,9 +264,19 @@ describe('home article sorting', () => {
 })
 
 describe('home sidebar ordering', () => {
-  const withTags: Tag[] = [
-    { id: 3, name: '前端' },
-    { id: 4, name: '随笔' }
+  it('counts all published tags, limits the sidebar to twelve and skips empty tags', async () => {
+    const tags = Array.from({ length: 14 }, (_, id) => ({ id, name: '主题' + id, postCount: id }))
+    vi.mocked(tagApi.getTagsWithCounts).mockResolvedValue({ code: 200, message: 'ok', data: tags })
+    const { wrapper } = await setup()
+    const counts = wrapper.findAllComponents({ name: 'CountUp' })
+    expect(counts[1]?.props('value')).toBe(13)
+    expect(wrapper.findAll('.sidebar-tags a')).toHaveLength(12)
+    expect(wrapper.find('a[href="/tag/0"]').exists()).toBe(false)
+  })
+
+  const withTags: TagWithCount[] = [
+    { id: 3, name: '前端', postCount: 4 },
+    { id: 4, name: '随笔', postCount: 3 }
   ]
   type HomeWrapper = Awaited<ReturnType<typeof setup>>['wrapper']
 
@@ -215,13 +290,21 @@ describe('home sidebar ordering', () => {
   }
 
   it('keeps the default template order (author, tags, archive)', async () => {
-    vi.mocked(tagApi.getTagList).mockResolvedValue({ code: 200, message: 'ok', data: withTags })
+    vi.mocked(tagApi.getTagsWithCounts).mockResolvedValue({
+      code: 200,
+      message: 'ok',
+      data: withTags
+    })
     const { wrapper } = await setup()
     expect(blockOrder(wrapper)).toEqual(['author', 'tags', 'archive'])
   })
 
   it('reorders the same three blocks when a non-default order is configured', async () => {
-    vi.mocked(tagApi.getTagList).mockResolvedValue({ code: 200, message: 'ok', data: withTags })
+    vi.mocked(tagApi.getTagsWithCounts).mockResolvedValue({
+      code: 200,
+      message: 'ok',
+      data: withTags
+    })
     const { wrapper } = await setup('/', { homeSidebarOrder: 'archive-tags-author' })
     expect(blockOrder(wrapper)).toEqual(['archive', 'tags', 'author'])
   })

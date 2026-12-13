@@ -22,15 +22,13 @@ Spring Boot 3 backend for a single-author personal blog. Public visitors can rea
 
 ## Quick Start: Single JAR (SQLite default)
 
-The production JAR embeds the Vue frontend and serves both the site and `/api`. Build requires JDK 21, Maven 3.8+, and network access on the first build; the Maven frontend plugin installs Node/npm and compiles Vue automatically.
+The production JAR embeds the Vue frontend and serves both the site and `/api`. Use JDK 21 and the included Maven Wrapper. The first build requires network access to install Node, npm and project dependencies. Maven compiles Vue automatically.
 
 ```bash
-cp .env.example .env
-# Set JWT_SECRET (random, >=32 chars) and ADMIN_PASSWORD (>=12 chars)
-mvn package -DskipTests
+./mvnw clean package -DskipTests
 ```
 
-The executable artifact is `target/selfblog.jar`. Copy it and the configured `.env` to the same runtime directory, then run `java -jar selfblog.jar`.
+From a writable working directory run `java -jar target/selfblog.jar`. SQLite works without a `.env` file. Back up `data/.selfblog/jwt.key` with the database. Existing installations should retain their previous `JWT_SECRET` to preserve sessions and visitor hashes.
 
 SQLite defaults to `./campus_blog.db` in the working directory, matching the legacy default database file. Keep/copy the existing `campus_blog.db` to the JAR's working directory (or point `DB_URL_SQLITE` to its current location). New feature tables are created with `CREATE TABLE IF NOT EXISTS`, preserving existing article tables/data. Persist the SQLite database, `uploads/`, and `gallery-media/` when deploying.
 
@@ -41,7 +39,7 @@ Set `DB_TYPE=mysql` and configure all `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USERN
 ### Local development
 
 ```bash
-mvn spring-boot:run             # Spring Boot API (loads .env; SQLite by default)
+./mvnw spring-boot:run -Dskip.npm=true -Dskip.installnodenpm=true
 cd ../frontend
 npm ci
 npm run dev                     # Vue dev server at http://localhost:3000
@@ -55,7 +53,7 @@ npm run dev                     # Vue dev server at http://localhost:3000
 | API Docs | http://localhost:8825/doc.html (off by default; set `SWAGGER_ENABLED=true` to enable) |
 | Health | http://localhost:8825/actuator/health |
 
-The first startup creates the author account from `ADMIN_USERNAME` (default `admin`) and `ADMIN_PASSWORD`; there is no fixed default password. The author can change the admin path in site settings.
+Open `/admin`. Use the one-time code from `data/.selfblog/setup-code.txt` to set a password for `admin`. The application replaces the code digest with a BCrypt hash, removes the code file and signs you in. You can preconfigure `ADMIN_USERNAME` and `ADMIN_PASSWORD` to skip setup. Existing author passwords are preserved.
 
 ## Project Structure
 
@@ -143,36 +141,39 @@ The site runs in single-author mode: registration is disabled and password authe
 
 ## Environment Variables
 
+The [template](.env.example) lists optional overrides for a local installation.
+Runtime `application.yml` selects SQLite and sets both token lifetimes. Override
+lifetimes with positive millisecond values. SQLite initialization stops on a failed
+schema statement before recording migrations. Back up the database and check the
+first failing SQL statement before restarting.
+
 | Variable | Default | Required | Description |
 |----------|---------|----------|-------------|
 | `DB_TYPE` | `sqlite` | No | `sqlite` (default) or `mysql` |
 | `DB_URL_SQLITE` | `jdbc:sqlite:campus_blog.db` | No | SQLite file URL; relative paths resolve against the working directory |
 | `DB_HOST` / `DB_PORT` / `DB_NAME` / `DB_USERNAME` | — | MySQL only | MySQL connection details |
 | `DB_PASSWORD` | — | MySQL only | MySQL password (min 8 chars) |
-| `JWT_SECRET` | — | **Yes** | Random JWT/hash secret (min 32 chars) |
+| `DB_USE_SSL` | `true` | No | Require SSL for the MySQL connection |
+| `JWT_SECRET` | Generated once in `data/.selfblog/jwt.key` | No | Random JWT/hash secret (min 32 chars) |
 | `JWT_EXPIRATION` | `86400000` | No | Access-token lifetime in ms (24h) |
 | `JWT_REFRESH_EXPIRATION` | `604800000` | No | Refresh-token lifetime in ms (7d) |
 | `ADMIN_USERNAME` | `admin` | No | Initial administrator username |
-| `ADMIN_PASSWORD` | — | **Yes** | Initial administrator password (min 12 chars) |
+| `ADMIN_PASSWORD` | First login setup | No | Initial administrator password (min 12 chars, login accepts up to 50) |
 | `ADMIN_NICKNAME` | `站长` | No | Initial administrator nickname |
 | `ADMIN_PATH` | `admin` | No | Initial author route; editable in settings |
 | `SERVER_PORT` | `8825` | No | Server port |
 | `SITE_BASE_URL` | — | No | Public origin used in feeds/sitemap behind a reverse proxy |
-| `CORS_ALLOWED_ORIGINS` | `http://localhost:3000,http://localhost:8825` | No | CORS whitelist; `*` is rejected in production |
+| `CORS_ALLOWED_ORIGINS` | `http://localhost:3000,http://localhost:8825,http://127.0.0.1:3000` | No | Allowed origins. Production rejects `*` |
 | `AVATAR_ALLOWED_DOMAINS` | `localhost,127.0.0.1` | No | Allowed hosts for avatar URLs |
 | `UPLOAD_MAX_FILE_SIZE` | `52428800` | No | Max single upload (bytes, 50 MB) |
 | `UPLOAD_MAX_REQUEST_SIZE` | `104857600` | No | Max multipart request (bytes, 100 MB) |
 | `SWAGGER_ENABLED` | `false` | No | Toggle API docs. Defaults to **off**; set `true` for local debugging. The `prod` profile additionally pins it off |
-| `MAIL_*` | — | No | SMTP configuration for password reset (`MAIL_SSL_ENABLED` defaults to `true`) |
 | `TRUSTED_PROXY_CIDRS` | `127.0.0.1/32,::1/128` | No | Proxies whose `X-Forwarded-*` headers are honoured. Add your reverse proxy's address, or every visitor appears as `127.0.0.1` |
 | `UPLOAD_MAX_PART_COUNT` | `20` | No | Max multipart parts per request (album batch uploads) |
 | `VISITOR_HASH_SECRET` | falls back to `JWT_SECRET` | No | HMAC key for visitor/IP pseudonymisation |
 | `MAIL_*` / `MAIL_DEV_CONSOLE_CODE` | — | No | SMTP for password reset; `MAIL_DEV_CONSOLE_CODE=true` prints codes to the log — local testing only |
 | `SPRING_PROFILES_ACTIVE` | — | **Recommended: `prod`** | Without it `application-prod.yml` has no effect |
 | `MYBATIS_SQL_LOG` | — | No | Optional SQL logging implementation class |
-
-> `ENV_VALIDATION_ENABLED` was removed: environment validation always runs now
-> (missing `JWT_SECRET` / `ADMIN_PASSWORD` fails startup unconditionally). Setting it has no effect.
 
 > **`.env` beats real environment variables.** `DotenvConfig` copies `.env` values into JVM system
 > properties, which take priority over Docker/Kubernetes-injected env. Never ship both — you will
@@ -209,29 +210,14 @@ Covering high-frequency queries: user post lists, category filtering, hot/latest
 ## Testing
 
 ```bash
-mvn test "-Dskip.npm=true" "-Dskip.installnodenpm=true"                 # 1486 tests
-mvn test "-Dtest=AuthControllerTest" "-Dskip.npm=true" "-Dskip.installnodenpm=true"
+./mvnw test "-Dskip.npm=true" "-Dskip.installnodenpm=true"
+./mvnw test "-Dtest=AuthControllerTest" "-Dskip.npm=true" "-Dskip.installnodenpm=true"
 ```
 
 Always pass the two skip flags for test-only runs: without them the `frontend-maven-plugin` runs `npm ci` + `npm run build` in `../frontend` first and mutates the frontend build output. Tests use an in-memory H2 database on a random port, with no impact on production data.
 
-### Real-service follow-up verification (2026-10-16)
-
-The full backend suite was rerun: **463 tests, 0 failures, 0 errors, 0 skipped**.
-An additional current-source instance used a fresh temporary SQLite database and
-separate upload directories. Real HTTP/browser checks exercised administrator login,
-direct publication and public queries, guest likes/comments and moderation, protected
-album images/unlock tokens, music upload/download, settings persistence and feeds.
-The existing local service and its data were not modified.
-
-The combined audit initially passed **13/15 workflow assertions**, exposing a frontend
-unsaved-changes warning after successful publication and tag inputs allowing 40
-characters against the server's existing 20-character rule. After frontend fixes,
-the audit plus two additional editor review scenarios passes **17/17**. The backend rule was verified to reject a 21-character
-value with HTTP 400; no backend API/schema/validation change was needed.
-See the [audit report](../docs/reviews/2026-10-16-navigation-fidelity-and-fullstack-audit.md)
-for exact scope. This does **not** validate a real MySQL deployment, Docker build,
-SMTP delivery or external media providers.
+See the [full-stack audit](../docs/reviews/2026-10-16-navigation-fidelity-and-fullstack-audit.md)
+and the [startup and profile checks](../docs/reviews/2026-12-13-cleanup.md) for integration coverage.
 
 ## Author-configurable appearance
 
@@ -455,11 +441,15 @@ by the automated run).
 
 `Dockerfile` and `docker-compose.yml` now build the real single JAR from a **repository-root**
 build context (Maven + JDK 21 image, non-root JRE runtime, `curl` healthcheck), and
-`docker-compose.sqlite.yml` provides an explicit SQLite alternative. Keep the JAR+`.env` flow
+`docker-compose.sqlite.yml` provides an explicit SQLite alternative. Keep the single JAR flow
 above when you do not need containers. Container images were not built or run in this
 environment (no Docker daemon); treat image execution as unverified.
 
 ## API Modules
+
+Profile uploads use `PUT /api/user/avatar` (URL up to 255 characters) and
+`PUT /api/user/cover-image` (URL up to 500). An empty `coverImage` parameter
+clears the cover. Omitting the required parameter still returns HTTP 400.
 
 > Backend community/circle/topic endpoints are retained (admin-only), but their frontend
 > circle/topic pages were removed on 2026-10-17 as unreachable dead code; see CHANGELOG.

@@ -118,6 +118,27 @@ class DiscoveryControllerTest {
         mvc.perform(get("/sitemap-unknown-1.xml")).andExpect(status().isNotFound());
     }
 
+    @Test void jsonFeedIsPublicAndCarriesTheSameRenderedContent() throws Exception {
+        // JSON Feed 走公开路径（不在 /api 下，匿名也必须能取）；条目与 RSS 同源：
+        // 只含已发布文章、正文是同一个渲染入口产出的 HTML。
+        String json = mvc.perform(get("/feed.json")).andExpect(status().isOk())
+                .andExpect(content().contentTypeCompatibleWith("application/feed+json"))
+                .andReturn().getResponse().getContentAsString();
+        cn.hutool.json.JSONObject feed = cn.hutool.json.JSONUtil.parseObj(json);
+        assertEquals("https://jsonfeed.org/version/1.1", feed.getStr("version"));
+        assertEquals("https://blog.example.com/feed.json", feed.getStr("feed_url"));
+        cn.hutool.json.JSONArray items = feed.getJSONArray("items");
+        assertNotNull(items);
+        assertEquals(1, items.size(), "草稿 991002 不得进入订阅源");
+        cn.hutool.json.JSONObject item = items.getJSONObject(0);
+        assertEquals("https://blog.example.com/post/991001", item.getStr("url"));
+        assertEquals("一号文章", item.getStr("title"));
+        assertEquals("摘要一", item.getStr("summary"));
+        assertFalse(item.getStr("content_html").isEmpty(), "content_html 不能为空");
+        assertNotNull(item.getStr("date_published"));
+        assertEquals("2026-10-10T09:00:00+08:00", item.getStr("date_published"));
+    }
+
     @Test void feedsKeepTheirOwnHundredItemLimitAndPublishedOnlyContent() throws Exception {
         List<Object[]> rows = new ArrayList<>();
         for (long id = 1000000; id < 1000110; id++) {

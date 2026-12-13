@@ -43,6 +43,11 @@ public class SysUserController {
 
     private final JwtUtils jwtUtils;
 
+    @GetMapping("/setup-required")
+    public Result<Boolean> setupRequired() {
+        return Result.success(sysUserService.isSetupRequired());
+    }
+
     /**
      * 用户注册（个人博客仅作者登录）
      */
@@ -253,10 +258,7 @@ public class SysUserController {
     @PutMapping("/avatar")
     public Result<Void> updateAvatar(@RequestParam String avatar) {
         Long userId = SecurityUtils.getCurrentUserId();
-        if (avatar == null || avatar.trim().isEmpty()) {
-            throw new BusinessException(400, "头像URL不能为空");
-        }
-        validateImageUrl(avatar, "头像URL");
+        validateImageUrl(avatar, "头像URL", SysUserService.AVATAR_MAX_LENGTH);
         sysUserService.updateAvatar(userId, avatar);
         return Result.success("头像修改成功", null);
     }
@@ -265,21 +267,23 @@ public class SysUserController {
      * 修改封面图
      */
     @RequiresAuth
-    @Operation(summary = "修改封面图")
+    @Operation(summary = "修改封面图", description = "传空字符串清除封面图")
     @PutMapping("/cover-image")
     public Result<Void> updateCoverImage(@RequestParam String coverImage) {
         Long userId = SecurityUtils.getCurrentUserId();
-        validateImageUrl(coverImage, "封面图URL");
+        if (!coverImage.isBlank()) {
+            validateImageUrl(coverImage, "封面图URL", SysUserService.COVER_IMAGE_MAX_LENGTH);
+        }
         sysUserService.updateCoverImage(userId, coverImage);
         return Result.success("封面图修改成功", null);
     }
 
-    private void validateImageUrl(String url, String fieldName) {
+    private void validateImageUrl(String url, String fieldName, int maxLength) {
         if (url == null || url.trim().isEmpty()) {
             throw new BusinessException(400, fieldName + "不能为空");
         }
-        if (url.length() > 2048) {
-            throw new BusinessException(400, fieldName + "长度不能超过2048字符");
+        if (url.length() > maxLength) {
+            throw new BusinessException(400, fieldName + "长度不能超过" + maxLength + "字符");
         }
         // 允许相对路径（本地上传）和绝对URL（CDN）
         if (url.startsWith("/")) {

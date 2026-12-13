@@ -1,5 +1,7 @@
 package com.selfblog.config.db;
 
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.selfblog.config.LocalSecrets;
 import com.selfblog.entity.SysUser;
 import com.selfblog.mapper.SysUserMapper;
 import lombok.extern.slf4j.Slf4j;
@@ -19,6 +21,9 @@ public class DataInitializer implements CommandLineRunner {
 
     @Autowired
     private PasswordEncoder passwordEncoder;
+
+    @Autowired
+    private LocalSecrets secrets;
 
     @Value("${ADMIN_USERNAME:admin}")
     private String adminUsername;
@@ -44,28 +49,30 @@ public class DataInitializer implements CommandLineRunner {
             if (sysUserMapper.restoreDeletedById(raw.getId()) == 1) {
                 log.warn("检测到被软删除的作者管理员账户，已恢复: {}", adminUsername);
             }
-            return;
         }
 
         if (raw != null) {
-            // Upgrade the legacy sample credential once without replacing a password the owner changed.
-            if (adminPassword != null && adminPassword.length() >= 12
-                    && passwordEncoder.matches("Admin123", raw.getPassword())) {
-                if (sysUserMapper.updatePasswordIfUnchanged(raw.getId(), raw.getPassword(),
-                        passwordEncoder.encode(adminPassword)) == 1) {
-                    log.warn("已将旧版示例管理员密码替换为 .env 中的 ADMIN_PASSWORD");
+            String old = raw.getPassword();
+            // 只有历史示例密码或尚未设置的账号可进入初始化分支。
+            if (LocalSecrets.isPending(old) || passwordEncoder.matches("Admin123", old)) {
+                String next = initialCredential();
+                if (!next.equals(old) && sysUserMapper.updatePasswordIfUnchanged(raw.getId(), old, next) == 1
+                        && !LocalSecrets.isPending(next)) {
+                    secrets.removeCode();
                 }
             }
-            log.info("作者管理员账户已存在，跳过初始化");
             return;
         }
 
-        if (adminPassword == null || adminPassword.length() < 12) {
-            throw new IllegalStateException("首次启动必须在 .env 中设置至少 12 位的 ADMIN_PASSWORD");
+        // 旧站可能配置过其他用户名，移除 .env 后不能额外创建第二个管理员。
+        if (sysUserMapper.exists(Wrappers.<SysUser>lambdaQuery().eq(SysUser::getRole, "admin"))) {
+            log.info("已有作者管理员，跳过初始化");
+            return;
         }
+
         SysUser admin = new SysUser();
         admin.setUsername(adminUsername);
-        admin.setPassword(passwordEncoder.encode(adminPassword));
+        admin.setPassword(initialCredential());
         admin.setNickname(adminNickname);
         admin.setRole("admin");
         admin.setStatus(1);
@@ -84,6 +91,17 @@ public class DataInitializer implements CommandLineRunner {
             return;
         }
         log.info("作者管理员账户初始化成功: {}", adminUsername);
+    }
+
+    // 登录接口最多接收 50 个字符，避免写入任何登录请求都无法提交的初始密码。
+    private String initialCredential() {
+        if (adminPassword == null || adminPassword.isBlank()) {
+            return secrets.pendingPassword();
+        }
+        if (adminPassword.length() < 12 || adminPassword.length() > 50) {
+            throw new IllegalStateException("请设置 12 至 50 个字符的 ADMIN_PASSWORD");
+        }
+        return passwordEncoder.encode(adminPassword);
     }
 
     /** is_deleted 为 null 时按未删除处理（历史数据可能缺省）。 */

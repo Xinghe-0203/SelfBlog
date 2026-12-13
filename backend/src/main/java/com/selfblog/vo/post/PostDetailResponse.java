@@ -61,8 +61,14 @@ public class PostDetailResponse {
     @Schema(description = "收藏数", example = "5")
     private Integer collectCount;
 
-    @Schema(description = "状态：0=待审核，1=已发布，2=已驳回", example = "1")
+    @Schema(description = "状态：0=待审核，1=已发布，2=已驳回，3=定时发布中", example = "1")
     private Integer status;
+
+    @Schema(description = "置顶时间；null=未置顶")
+    private LocalDateTime pinnedAt;
+
+    @Schema(description = "定时发布时间；仅 status=3 时非空")
+    private LocalDateTime scheduledAt;
 
     @Schema(description = "审核人ID", example = "100")
     private Long reviewerId;

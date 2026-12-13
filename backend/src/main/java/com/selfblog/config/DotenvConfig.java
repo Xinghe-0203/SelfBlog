@@ -2,9 +2,6 @@ package com.selfblog.config;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.boot.SpringApplication;
-import org.springframework.boot.env.EnvironmentPostProcessor;
-import org.springframework.core.env.ConfigurableEnvironment;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -19,21 +16,13 @@ import java.util.Properties;
  * 在应用启动最早阶段加载 .env 文件到系统属性
  * 确保在 Spring Boot 读取任何配置之前，环境变量已经可用
  */
-public class DotenvConfig implements EnvironmentPostProcessor {
+public final class DotenvConfig {
 
     private static final Logger log = LoggerFactory.getLogger(DotenvConfig.class);
     private static final String ENV_FILE = ".env";
-    private static final String[] SENSITIVE_KEYS = {
-        "DB_PASSWORD", "JWT_SECRET", "MAIL_PASSWORD", "DB_USERNAME"
-    };
 
     private DotenvConfig() {
         // 私有构造函数，防止实例化
-    }
-
-    @Override
-    public void postProcessEnvironment(ConfigurableEnvironment environment, SpringApplication application) {
-        load();
     }
 
     /**
@@ -41,16 +30,9 @@ public class DotenvConfig implements EnvironmentPostProcessor {
      * 在 SpringApplication.run() 之前调用
      */
     public static void load() {
-        loadEnvFile();
-    }
-
-    /**
-     * 在 JVM 启动时加载 .env 文件
-     */
-    private static void loadEnvFile() {
         Path envPath = findEnvFile();
         if (envPath == null) {
-            log.warn("[Dotenv] 未找到 .env 文件，将使用系统环境变量或默认值");
+            log.debug("[Dotenv] 使用系统环境变量或默认值");
             return;
         }
 
@@ -64,20 +46,7 @@ public class DotenvConfig implements EnvironmentPostProcessor {
                 properties.load(reader);
             }
 
-            int loadedCount = 0;
-            int sensitiveCount = 0;
-            for (String key : properties.stringPropertyNames()) {
-                String value = properties.getProperty(key);
-                if (System.getProperty(key) == null) {
-                    System.setProperty(key, value);
-                    loadedCount++;
-                    if (isSensitiveKey(key)) {
-                        sensitiveCount++;
-                    }
-                }
-            }
-
-            log.info("[Dotenv] 成功加载 {} 个配置项（其中 {} 个敏感配置）", loadedCount, sensitiveCount);
+            apply(properties, System.getProperties());
         } catch (IOException e) {
             log.error("[Dotenv] 加载 .env 文件失败: {}", e.getMessage());
         }
@@ -85,7 +54,7 @@ public class DotenvConfig implements EnvironmentPostProcessor {
 
     /**
      * 查找 .env 文件
-     * 搜索顺序：项目根目录 -> 当前工作目录 -> 用户主目录
+     * 搜索顺序：当前工作目录 -> 用户主目录
      */
     private static Path findEnvFile() {
         String[] searchPaths = {
@@ -105,12 +74,13 @@ public class DotenvConfig implements EnvironmentPostProcessor {
         return null;
     }
 
-    private static boolean isSensitiveKey(String key) {
-        for (String sensitive : SENSITIVE_KEYS) {
-            if (sensitive.equals(key) || key.endsWith("_PASSWORD") || key.endsWith("_SECRET")) {
-                return true;
-            }
+    static void apply(Properties file, Properties system) {
+        file.forEach(system::putIfAbsent);
+        // Spring 对 OS 环境变量支持下划线别名，但在选择 profile 时只读点分 JVM 属性。
+        // 兼容旧模板中的空值，保留显式 -Dspring.profiles.active 的优先级。
+        String profiles = system.getProperty("SPRING_PROFILES_ACTIVE");
+        if (profiles != null && !profiles.isBlank()) {
+            system.putIfAbsent("spring.profiles.active", profiles.trim());
         }
-        return false;
     }
 }

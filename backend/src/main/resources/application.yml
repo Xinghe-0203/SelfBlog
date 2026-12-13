@@ -10,6 +10,9 @@
 #   - 生产环境请务必修改默认密码和密钥
 # =============================================================================
 
+# 运行环境默认 SQLite。测试使用独立的 application.yml，未指定 DB_TYPE 时仍由 H2 接管。
+DB_TYPE: sqlite
+
 # Spring 基础配置
 spring:
   application:
@@ -29,7 +32,7 @@ spring:
   # ==================== 数据源配置 ====================
   # 注意：数据源由 DatabaseConfig.java 根据 DB_TYPE 环境变量动态配置
   # MySQL: 使用 HikariCP 连接池，配置项见 DatabaseConfig
-  # SQLite: 使用 WAL 模式，单连接池
+  # SQLite: 使用 WAL 模式，连接池大小见 DatabaseConfig
 
   # ==================== Jackson 配置（JSON 序列化） ====================
   jackson:
@@ -141,7 +144,7 @@ knife4j:
 
 # ==================== JWT 配置 ====================
 jwt:
-  # 【重要】请在 .env 文件中配置 JWT_SECRET（不能有默认值）
+  # 未配置时启动器使用 data/.selfblog/jwt.key 中自动生成的密钥。
   secret: ${JWT_SECRET}
   expiration: ${JWT_EXPIRATION:86400000}           # 24小时（毫秒）
   refresh-expiration: ${JWT_REFRESH_EXPIRATION:604800000}  # 7天（毫秒）

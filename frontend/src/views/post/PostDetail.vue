@@ -77,6 +77,13 @@ const commentsError = ref('')
 const commentNickname = ref('访客')
 const commentContent = ref('')
 const submittingComment = ref(false)
+/** 蜜罐字段：表单里看不见的「网址」输入框，真实用户不会填；填了即视为机器人（后端拒绝） */
+const commentHoneypot = ref('')
+/**
+ * 打开留言框的时刻。后端要求「打开到提交至少 3 秒」，用来挡住「打开即提交」的脚本；
+ * 每次切换文章、发布成功后重置，避免把上一篇文章的计时带过来。
+ */
+const commentStartedAt = ref(Date.now())
 const liking = ref(false)
 /** 正文图片 URL（增强时收集，用于灯箱）与灯箱状态 */
 const contentImages = ref<string[]>([])
@@ -87,6 +94,85 @@ const previewIndex = ref(0)
 const beginPostRequest = useLatestRequest().begin
 /** 留言单独一条令牌：翻页与切换文章互不干扰。 */
 const beginCommentRequest = useLatestRequest().begin
+
+// ========== 阅读位置记忆 / 键盘快捷键 ==========
+/** 快捷键帮助浮层是否可见 */
+const shortcutsVisible = ref(false)
+/** 阅读位置按文章分别存一个滚动比例（0-1），前缀与其它本地存储一致 */
+const READ_POSITION_PREFIX = STORAGE_KEY_PREFIX + 'read-position-'
+/** 已经为哪篇文章恢复过位置：同一篇只自动恢复一次，不与用户后续滚动抢方向 */
+const readPositionRestoredFor = ref<string | null>(null)
+
+/** 读出可恢复的阅读比例；太小（刚开篇）或太大（已读完）都不恢复。 */
+function readSavedPosition(postId: string): number {
+  try {
+    const raw = localStorage.getItem(READ_POSITION_PREFIX + postId)
+    const ratio = raw ? Number.parseFloat(raw) : Number.NaN
+    return Number.isFinite(ratio) && ratio > 0.02 && ratio < 0.95 ? ratio : 0
+  } catch {
+    return 0
+  }
+}
+
+/** 记录阅读比例；读到尾部（≥95%）时清掉，下次从顶部开始。 */
+function saveReadPosition(postId: string, ratio: number): void {
+  try {
+    if (ratio >= 0.95) {
+      localStorage.removeItem(READ_POSITION_PREFIX + postId)
+    } else if (ratio > 0.02) {
+      localStorage.setItem(READ_POSITION_PREFIX + postId, ratio.toFixed(3))
+    }
+  } catch {
+    /* storage is optional */
+  }
+}
+
+/** 打开文章后回到上次阅读位置（只恢复一次；没有记录或已读完则不动）。 */
+function restoreReadPosition(postId: string): void {
+  const key = READ_POSITION_PREFIX + postId
+  if (readPositionRestoredFor.value === key) return
+  const ratio = readSavedPosition(postId)
+  if (!ratio) return
+  readPositionRestoredFor.value = key
+  nextTick(() => {
+    const max = document.documentElement.scrollHeight - window.innerHeight
+    if (max <= 0) return
+    window.scrollTo({ top: ratio * max, behavior: 'auto' })
+    toast.info('已回到上次阅读位置')
+  })
+}
+
+/** J/K 翻篇：复用已取到的相邻文章，不额外发请求。 */
+function goAdjacent(direction: 'prev' | 'next'): void {
+  const target = adjacent.value[direction]
+  if (target) void router.push(`/post/${target.id}`)
+}
+
+/**
+ * 全站键盘快捷键：J 下一篇、K 上一篇、? 打开帮助、Esc 关闭。
+ * 在输入框/文本域里或带修饰键时一律放行，不劫持用户正在进行的输入。
+ */
+function handleShortcutKeys(event: KeyboardEvent): void {
+  if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return
+  const target = event.target as HTMLElement | null
+  if (target) {
+    const tag = target.tagName
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable)
+      return
+  }
+  if (event.key === 'j' || event.key === 'J') {
+    event.preventDefault()
+    goAdjacent('next')
+  } else if (event.key === 'k' || event.key === 'K') {
+    event.preventDefault()
+    goAdjacent('prev')
+  } else if (event.key === '?') {
+    event.preventDefault()
+    shortcutsVisible.value = true
+  } else if (event.key === 'Escape') {
+    shortcutsVisible.value = false
+  }
+}
 
 const renderedContent = computed(() => {
   if (!post.value?.content) return ''
@@ -202,7 +288,9 @@ const fetchPost = async () => {
     commentsTotal.value = 0
     commentPage.value = 1
     commentsError.value = ''
+    commentStartedAt.value = Date.now()
     likeInfo.value = { liked: false, likeCount: response.data.likeCount || 0 }
+    if (!isPreview) restoreReadPosition(String(response.data.id))
     void loadLikeStatus(isLatest)
     void loadAdjacent(isLatest)
     void loadRelated(isLatest)
@@ -318,7 +406,15 @@ async function submitComment() {
   }
   submittingComment.value = true
   try {
-    await publicInteractionApi.createComment({ postId: Number(post.value.id), nickname, content })
+    await publicInteractionApi.createComment({
+      postId: Number(post.value.id),
+      nickname,
+      content,
+      startedAt: commentStartedAt.value,
+      website: commentHoneypot.value
+    })
+    commentHoneypot.value = ''
+    commentStartedAt.value = Date.now()
     try {
       localStorage.setItem(STORAGE_KEY_PREFIX + 'comment-name', nickname)
     } catch {
@@ -450,6 +546,12 @@ const updateReadingProgress = () => {
   readingProgress.value =
     documentHeight > 0 ? Math.min(100, Math.round((window.scrollY / documentHeight) * 100)) : 0
 
+  // 阅读位置记忆：把当前比例按文章存起来（滚动事件已经由 rAF 节流，这里不再额外限流）
+  const postId = post.value?.id
+  if (postId !== undefined && postId !== null && !isPreview && documentHeight > 0) {
+    saveReadPosition(String(postId), window.scrollY / documentHeight)
+  }
+
   // 标题高亮已交给 IntersectionObserver；只有它不可用时才回退到整表扫描，
   // 避免长文里每次 scroll 都遍历全部标题。
   if (typeof IntersectionObserver !== 'undefined') return
@@ -484,10 +586,12 @@ onMounted(() => {
   }
   fetchPost()
   window.addEventListener('scroll', scheduleReadingProgress, { passive: true })
+  window.addEventListener('keydown', handleShortcutKeys)
 })
 
 onUnmounted(() => {
   window.removeEventListener('scroll', scheduleReadingProgress)
+  window.removeEventListener('keydown', handleShortcutKeys)
   if (progressFrame) cancelAnimationFrame(progressFrame)
   if (shareRevertTimer) clearTimeout(shareRevertTimer)
   headingObserver?.disconnect()
@@ -665,6 +769,16 @@ onUnmounted(() => {
             </h2>
           </header>
           <form class="comment-form" @submit.prevent="submitComment">
+            <!-- 蜜罐：正常访客看不见也点不到，只用来识别无差别填字段的机器人 -->
+            <input
+              v-model="commentHoneypot"
+              class="comment-honeypot"
+              type="text"
+              name="website"
+              tabindex="-1"
+              autocomplete="off"
+              aria-hidden="true"
+            />
             <label
               ><span>昵称</span
               ><input v-model="commentNickname" maxlength="80" placeholder="访客" required
@@ -694,9 +808,20 @@ onUnmounted(() => {
               <div>
                 <header>
                   <strong>{{ comment.nickname }}</strong
+                  ><span v-if="comment.isAuthor === 1" class="author-badge">作者</span
                   ><time>{{ formatDate(comment.createTime, 'YYYY-MM-DD HH:mm') }}</time>
                 </header>
                 <p>{{ comment.content }}</p>
+                <div v-if="comment.replies?.length" class="comment-replies">
+                  <article v-for="reply in comment.replies" :key="reply.id" class="reader-reply">
+                    <header>
+                      <strong>{{ reply.nickname }}</strong
+                      ><span v-if="reply.isAuthor === 1" class="author-badge">作者</span
+                      ><time>{{ formatDate(reply.createTime, 'YYYY-MM-DD HH:mm') }}</time>
+                    </header>
+                    <p>{{ reply.content }}</p>
+                  </article>
+                </div>
               </div>
             </article>
           </div>
@@ -721,6 +846,18 @@ onUnmounted(() => {
           <router-link to="/archives"
             >继续浏览文章归档<Icon name="chevron-right" :size="14"
           /></router-link>
+          <p class="end-shortcuts">
+            按
+            <button
+              type="button"
+              class="shortcut-trigger"
+              data-action="open-shortcuts"
+              @click="shortcutsVisible = true"
+            >
+              ?
+            </button>
+            查看键盘快捷键
+          </p>
         </footer>
       </div>
 
@@ -756,6 +893,30 @@ onUnmounted(() => {
       :show="true"
       @close="previewVisible = false"
     />
+
+    <!-- 键盘快捷键帮助（J / K 翻篇，? 打开） -->
+    <div v-if="shortcutsVisible" class="shortcuts-backdrop" @click.self="shortcutsVisible = false">
+      <section
+        class="shortcuts-panel"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="shortcuts-heading"
+      >
+        <header>
+          <h3 id="shortcuts-heading">键盘快捷键</h3>
+          <button type="button" class="shortcuts-close" @click="shortcutsVisible = false">
+            关闭
+          </button>
+        </header>
+        <ul>
+          <li><kbd>J</kbd><span>下一篇</span></li>
+          <li><kbd>K</kbd><span>上一篇</span></li>
+          <li><kbd>?</kbd><span>打开 / 关闭这个帮助</span></li>
+          <li><kbd>Esc</kbd><span>关闭</span></li>
+        </ul>
+        <p class="shortcuts-hint">在输入框里打字时快捷键不生效，不会打断留言。</p>
+      </section>
+    </div>
   </PageFrame>
 </template>
 
@@ -1252,6 +1413,53 @@ onUnmounted(() => {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+/* 蜜罐字段：移出可视区而不是 display:none —— 部分脚本只填「可见」的字段，
+   这里保持「存在于表单里但人看不见」，对该类脚本仍然有效。 */
+.comment-honeypot {
+  position: absolute;
+  left: -9999px;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+/* 作者回复：轻底色 + 左侧竖线，与访客留言区分开但不喧宾夺主 */
+.comment-replies {
+  display: grid;
+  gap: 10px;
+  margin-top: 10px;
+  padding-left: 12px;
+  border-left: 2px solid var(--primary-light);
+}
+.reader-reply header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.reader-reply header strong {
+  font-size: var(--text-sm);
+}
+.reader-reply time {
+  color: var(--text-muted);
+  font-size: var(--text-2xs);
+}
+.reader-reply p {
+  margin: 5px 0 0;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  line-height: 1.7;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+/* 「作者」徽标：站长的回复才有 */
+.author-badge {
+  padding: 1px 6px;
+  border-radius: var(--radius-xs);
+  background: var(--primary-light);
+  color: var(--primary);
+  font-size: var(--text-2xs);
+  font-weight: 600;
+}
 .no-comments {
   padding: 23px 0;
   color: var(--text-muted);
@@ -1536,6 +1744,99 @@ onUnmounted(() => {
   color: var(--text-secondary);
   font-family: var(--font-display);
   font-size: var(--text-lg);
+}
+.end-shortcuts {
+  margin: 8px 0 0;
+  color: var(--text-muted);
+  font-size: var(--text-2xs);
+}
+.end-shortcuts .shortcut-trigger {
+  min-width: 20px;
+  min-height: 20px;
+  margin-inline: 2px;
+  padding: 0 5px;
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-xs);
+  background: var(--surface-primary);
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: var(--text-2xs);
+  cursor: pointer;
+}
+.end-shortcuts .shortcut-trigger:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.shortcuts-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-modal-backdrop);
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: var(--scrim);
+}
+.shortcuts-panel {
+  width: min(320px, 100%);
+  padding: 18px 20px;
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-lg);
+  background: var(--surface-primary);
+  box-shadow: var(--shadow-2xl);
+  color: var(--text-primary);
+}
+.shortcuts-panel header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.shortcuts-panel h3 {
+  margin: 0;
+  font-size: var(--text-base);
+}
+.shortcuts-close {
+  min-height: 32px;
+  padding-inline: 10px;
+  border-radius: var(--radius-sm);
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: var(--text-xs);
+  cursor: pointer;
+}
+.shortcuts-close:hover {
+  background: var(--bg-secondary);
+  color: var(--accent);
+}
+.shortcuts-panel ul {
+  display: grid;
+  gap: 8px;
+  margin: 14px 0 10px;
+  padding: 0;
+  list-style: none;
+}
+.shortcuts-panel li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+}
+.shortcuts-panel kbd {
+  min-width: 28px;
+  padding: 2px 6px;
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-xs);
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  font-family: var(--font-mono, monospace);
+  font-size: var(--text-xs);
+  text-align: center;
+}
+.shortcuts-hint {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--text-2xs);
 }
 .article-end a {
   display: inline-flex;

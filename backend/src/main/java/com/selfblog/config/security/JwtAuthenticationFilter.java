@@ -65,10 +65,12 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
 
             if (StringUtils.hasText(token)) {
                 try {
-                    // 拒绝 refresh token 用于 API 访问，防止泄露后长期滥用
+                    // 拒绝 refresh token 用于 API 访问，防止泄露后长期滥用。
+                    // 只在刷新端点上放行，且必须是**精确路径**：此前用 endsWith("/user/refresh")
+                    // 做后缀匹配，等于「任何以它结尾的路径」都接受刷新令牌——以后新增一条
+                    // 这样的路由，长效令牌就会悄悄变成可用的访问凭据。
                     if (jwtUtils.isRefreshToken(token)) {
-                        String uri = request.getRequestURI();
-                        if (!uri.endsWith("/user/refresh")) {
+                        if (!isRefreshEndpoint(request.getRequestURI())) {
                             response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
                             response.setContentType("application/json;charset=UTF-8");
                             response.getWriter().write("{\"code\":401,\"message\":\"Refresh token cannot be used for API access\"}");
@@ -128,6 +130,14 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
         } finally {
             LogUtils.clearMdc();
         }
+    }
+
+    /**
+     * 刷新令牌唯一允许出现的路径：运行时带 {@code /api} 前缀，测试里不带。
+     * 不考虑查询串（getRequestURI 不含它），也不接受任何子路径或同后缀的其它路径。
+     */
+    static boolean isRefreshEndpoint(String requestUri) {
+        return "/api/user/refresh".equals(requestUri) || "/user/refresh".equals(requestUri);
     }
 
     /**

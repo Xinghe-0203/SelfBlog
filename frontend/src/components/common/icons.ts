@@ -14,6 +14,7 @@ export const icons = {
   menu: '<path d="M4 7h16M4 12h16M4 17h16"/>',
   close: '<path d="m6 6 12 12M18 6 6 18"/>',
   home: '<path d="M4 10.5 12 4l8 6.5V19a1 1 0 0 1-1 1h-4v-5H9v5H5a1 1 0 0 1-1-1z"/>',
+  pin: '<path d="m15 3 6 6-3 1-4 5v4l-9-9h4l5-4zM9.5 14.5 3 21"/>',
   archive: '<path d="M4 5h16v3H4zM5.5 8v11h13V8M10 12h4"/>',
   image:
     '<rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><circle cx="8.5" cy="9.5" r="1.6"/><path d="M5 17.5 10 13l3.5 3.5L16 14l3.5 3.5"/>',

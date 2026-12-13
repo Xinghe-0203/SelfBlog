@@ -13,7 +13,7 @@ npm run build          # 构建生产版本（先 vue-tsc --noEmit，再 Vite）
 npm run preview        # 预览生产版本
 npm run lint:check     # 只读 ESLint 检查（npm run lint 会改写文件）
 npm run type-check     # vue-tsc --noEmit（必过闸门）
-npm run test:run       # Vitest 单次运行（当前 64 文件 / 667 tests；原始基线 210）
+npm run test:run       # Vitest 单次运行（当前 65 文件 / 680 tests；原始基线 210）
 npm run test:deployment # node:test：Vercel 代理生成器 + Docker/Compose 源契约（29 项）
 ```
 
@@ -177,16 +177,10 @@ src/
 
 ## 环境变量
 
-统一使用 `.env` 文件配置（开发/生产环境通用）：
+前端无需创建 `.env`。如需覆盖默认值，在 `frontend/.env.local` 只写需要的键。
 
-```env
-VITE_APP_TITLE=个人博客                     # 应用标题（代码实际消费）
-VITE_API_TARGET=http://localhost:8825       # 开发环境代理目标（vite.config.ts 消费）
-VITE_API_BASE_URL=/api                      # 保留位：axios 在 src/api/index.ts 硬编码 /api，未被消费
-VITE_APP_VERSION=2.0.30                     # 保留位：当前未被代码消费；真实版本号由 vite.config.ts 从 package.json 注入 __APP_VERSION__
-```
-
-如需本地覆盖，创建 `.env.local`（不提交 git）。
+- `VITE_API_TARGET` 控制本地开发代理，默认 `http://localhost:8825`，同时转发 `/api` 与 `/uploads`。
+- `VITE_APP_TITLE` 为站点标题兜底，默认「个人博客」。版本由 `package.json` 注入 `__APP_VERSION__`。
 
 ## Vercel 部署（可选）
 

@@ -1,6 +1,7 @@
 package com.selfblog;
 
 import com.selfblog.config.DotenvConfig;
+import com.selfblog.config.LocalSecrets;
 import com.selfblog.config.security.SecurityConfig;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -29,7 +30,9 @@ public class SelfBlogApplication {
         // 在 Spring Boot 启动前加载 .env 文件
         DotenvConfig.load();
         log.info("========================================");
-        SpringApplication.run(SelfBlogApplication.class, args);
+        SpringApplication app = new SpringApplication(SelfBlogApplication.class);
+        app.addInitializers(context -> new LocalSecrets().configureJwt(context.getEnvironment()));
+        app.run(args);
         log.info("   SelfBlog启动成功！");
         log.info("   API文档地址：http://localhost:8825/doc.html");
         log.info("========================================");

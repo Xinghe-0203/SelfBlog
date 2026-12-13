@@ -29,6 +29,13 @@ async function setup(posts = [post]) {
 }
 
 describe('shared article rows', () => {
+  it('shows pin and actual views instead of estimating time from a summary', async () => {
+    const wrapper = await setup([{ ...post, pinnedAt: '2026-12-10', content: '', viewCount: 32 }])
+    expect(wrapper.get('.article-pin').text()).toContain('置顶')
+    expect(wrapper.text()).toContain('32 次阅读')
+    expect(wrapper.text()).not.toContain('分钟阅读')
+  })
+
   it('keeps real title/tag links and content-based reading time', async () => {
     const wrapper = await setup()
     expect(wrapper.get('h3 a').attributes('href')).toBe('/post/1')

@@ -30,6 +30,8 @@
         <div class="comment-top">
           <div>
             <strong>{{ comment.nickname }}</strong
+            ><span v-if="comment.isAuthor === 1" class="author-tag">作者回复</span
+            ><span v-if="comment.parentId" class="reply-hint">回复 #{{ comment.parentId }}</span
             ><span
               >评论于
               <router-link :to="`/post/${comment.postId}`" target="_blank">{{
@@ -51,6 +53,23 @@
             class="verdict-category"
             >{{ categoryName(category) }}</span
           >
+        </div>
+        <div v-if="!comment.parentId" class="reply-box">
+          <input
+            v-model="replyDrafts[comment.id]"
+            type="text"
+            maxlength="2000"
+            :placeholder="`以站长身份回复 ${comment.nickname}…`"
+            data-action="reply-input"
+          />
+          <button
+            type="button"
+            :disabled="replyingId === comment.id || !(replyDrafts[comment.id] || '').trim()"
+            data-action="reply-submit"
+            @click="replyTo(comment)"
+          >
+            {{ replyingId === comment.id ? '回复中…' : '回复' }}
+          </button>
         </div>
         <div class="comment-footer">
           <span class="status" :class="`status-${comment.status}`">{{
@@ -94,7 +113,7 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { onMounted, reactive, ref } from 'vue'
 import { publicInteractionApi, type GuestComment } from '@/api/public-interactions'
 import { llmApi } from '@/api/llm'
 import { formatDate } from '@/utils'
@@ -109,6 +128,9 @@ import type {
 } from '@/types/llm'
 
 const comments = ref<GuestComment[]>([])
+/** 每条留言的回复草稿（按留言 ID 索引）与「正在提交回复」的留言 ID */
+const replyDrafts = reactive<Record<number, string>>({})
+const replyingId = ref<number | null>(null)
 const loading = ref(true)
 const error = ref('')
 const statusFilter = ref('')
@@ -200,6 +222,26 @@ async function runScan() {
       detail.userMessage || detail.response?.data?.message || '批量扫描失败，请稍后重试'
   } finally {
     scanning.value = false
+  }
+}
+
+/**
+ * 以站长身份回复一条顶层留言。回复落库后刷新列表：新回复是独立一行（isAuthor=1），
+ * 公开页面上它会挂在父留言下面显示作者徽标。
+ */
+async function replyTo(comment: GuestComment) {
+  const content = (replyDrafts[comment.id] || '').trim()
+  if (!content || replyingId.value !== null) return
+  replyingId.value = comment.id
+  try {
+    await publicInteractionApi.replyToComment(comment.id, content)
+    replyDrafts[comment.id] = ''
+    toast.success('已以站长身份回复')
+    await load()
+  } catch {
+    toast.error('回复失败，请稍后重试')
+  } finally {
+    replyingId.value = null
   }
 }
 
@@ -333,6 +375,58 @@ select {
   border: 1px solid var(--border-light);
   border-radius: var(--radius-lg);
   background: var(--surface-primary);
+}
+/* 作者回复 / 回复关系的小标签：一眼区分「站长说的话」与访客留言 */
+.author-tag,
+.reply-hint {
+  padding: 1px 6px;
+  border-radius: var(--radius-xs);
+  background: var(--primary-light);
+  color: var(--primary);
+  font-size: var(--text-2xs);
+  font-weight: 600;
+}
+.reply-hint {
+  background: var(--bg-secondary);
+  color: var(--text-muted);
+}
+.reply-box {
+  display: flex;
+  gap: 8px;
+  margin-top: 10px;
+}
+.reply-box input {
+  flex: 1;
+  min-width: 0;
+  min-height: 40px;
+  padding: 8px 10px;
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius);
+  background: var(--surface-primary);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: var(--text-sm);
+}
+.reply-box input:focus-visible {
+  border-color: var(--accent);
+  outline: 2px solid var(--accent-light);
+  outline-offset: 1px;
+}
+.reply-box button {
+  flex: 0 0 auto;
+  min-height: 40px;
+  padding-inline: 14px;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius);
+  background: var(--accent);
+  color: var(--text-inverse);
+  font: inherit;
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+.reply-box button:disabled {
+  opacity: 0.5;
+  cursor: default;
 }
 .comment-top,
 .comment-footer,

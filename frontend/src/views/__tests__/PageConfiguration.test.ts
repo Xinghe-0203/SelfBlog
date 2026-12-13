@@ -31,7 +31,7 @@ vi.mock('@/api/post', () => ({
     getArchives: vi.fn()
   }
 }))
-vi.mock('@/api/tag', () => ({ tagApi: { getTagList: vi.fn(), getTagById: vi.fn() } }))
+vi.mock('@/api/tag', () => ({ tagApi: { getTagsWithCounts: vi.fn(), getTagById: vi.fn() } }))
 vi.mock('@/api/gallery', () => ({ galleryApi: { getAlbums: vi.fn() } }))
 vi.mock('@/api/public-interactions', () => ({
   publicInteractionApi: { getLikeStatus: vi.fn(), getComments: vi.fn() }
@@ -73,7 +73,9 @@ beforeEach(() => {
   vi.mocked(postApi.getAdjacentPosts).mockResolvedValue(
     response({ prev: { id: 2, title: '上一篇' }, next: null })
   )
-  vi.mocked(tagApi.getTagList).mockResolvedValue(response([{ id: 1, name: '技术' }]))
+  vi.mocked(tagApi.getTagsWithCounts).mockResolvedValue(
+    response([{ id: 1, name: '技术', postCount: 1 }])
+  )
   vi.mocked(tagApi.getTagById).mockResolvedValue(response({ id: 1, name: '真实标签' }))
   vi.mocked(galleryApi.getAlbums).mockResolvedValue(
     response([

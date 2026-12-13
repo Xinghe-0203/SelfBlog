@@ -38,6 +38,7 @@ test('existing MySQL compose keeps volumes and root build context', async () => 
   assert.match(compose, /context: \.\./)
   assert.match(compose, /dockerfile: backend\/Dockerfile/)
   assert.match(compose, /DB_TYPE: mysql/)
+  assert.match(compose, /app_data:\/app\/data/)
   assert.match(compose, /mysql_data:\/var\/lib\/mysql/)
   assert.match(compose, /app_uploads:\/app\/uploads/)
   assert.match(compose, /app_gallery_media:\/app\/gallery-media/)
@@ -49,6 +50,7 @@ test('existing MySQL compose keeps volumes and root build context', async () => 
 test('SQLite deployment has explicit persistent database and both media stores', async () => {
   const compose = await read('backend/docker-compose.sqlite.yml')
   assert.match(compose, /DB_TYPE: sqlite/)
+  assert.match(compose, /path: \.env\s+required: false/)
   assert.match(compose, /jdbc:sqlite:\/app\/data\/campus_blog\.db/)
   assert.match(compose, /sqlite_data:\/app\/data/)
   assert.match(compose, /app_uploads:\/app\/uploads/)
@@ -61,6 +63,7 @@ test('root build context excludes secrets, existing data and local-only work', a
   const ignore = await read('.dockerignore')
   for (const pattern of [
     '**/.env',
+    '**/.selfblog',
     '**/*.db',
     '**/*-wal',
     '**/*-shm',

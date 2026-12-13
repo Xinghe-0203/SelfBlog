@@ -19,6 +19,8 @@ public class VisitorEvent {
     private String userAgent;
     private String pagePath;
     private String referrer;
+    /** 来源域名（从 Referer 解析、去掉 www.；站内跳转与直接访问为 null）。用于「Top 来源」看板。 */
+    private String referrerHost;
     @TableField(fill = FieldFill.INSERT)
     private LocalDateTime createTime;
 }

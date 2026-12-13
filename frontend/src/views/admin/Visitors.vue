@@ -66,6 +66,21 @@
         </div>
         <p v-else class="empty">暂无访问数据</p>
       </section>
+      <section class="panel">
+        <div class="section-heading">
+          <div>
+            <h2>来源网站</h2>
+            <p>最近 30 天 · 外部来源（站内跳转与直接访问不计）</p>
+          </div>
+        </div>
+        <div v-if="summary?.topSources?.length" class="top-pages" data-sources>
+          <div v-for="source in summary.topSources" :key="source.host">
+            <code>{{ source.host }}</code
+            ><strong>{{ source.views }}</strong>
+          </div>
+        </div>
+        <p v-else class="empty">暂无外部来源</p>
+      </section>
       <section class="panel record-panel">
         <div class="section-heading">
           <div>

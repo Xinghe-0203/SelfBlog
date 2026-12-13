@@ -4,6 +4,103 @@
 
 ---
 
+## 未发布 — 精简启动配置、整理文档与优化博客首页 (2026-12-13)
+
+### 说明
+
+- 默认 SQLite 安装无需 `.env`。首次启动生成并保存 JWT 密钥，作者使用服务器上的一次性设置码在 `/admin` 设置密码。继续支持显式指定 `JWT_SECRET` 和 `ADMIN_PASSWORD`。令牌有效期由运行配置提供，`.env` 中的 `SPRING_PROFILES_ACTIVE=prod` 可直接激活生产配置。
+- 首页在无封面时显示随主题变化的山景。首屏与首篇文章共用同一封面时只显示一次。首页、搜索和标签页的文章列表支持置顶标记，只有摘要时显示阅读次数。
+- 清理过期设计稿、四份旧日志摘录、重复的发布指南、未使用的头像占位图和重复的启动注册入口。历史 JAR 的提交号及校验方式见[部署指南](backend/DEPLOY.md)。
+
+### 修复
+
+- SQLite 建表异常时停止启动并释放连接，避免在未建完表的数据库上登记迁移。MySQL 的 `DB_USE_SSL` 可由运行环境传入。
+- 初始管理员密码需符合登录接口长度限制。用户头像与封面地址分别限制为 255 和 500 字符，提交空封面可实际清除旧值。
+- 修正首页标签数被截断、置顶旧文影响最近发布日期、排序与页码同时变化时的重复请求，以及小屏封面挤压正文的问题。
+
+### 影响文件
+
+| 文件 | 改动类型 |
+|---|---|
+| `backend/.env.example`、`frontend/.env.example`、`frontend/env.d.ts`、`application.yml`、`.github/workflows/ci.yml` | 精简配置和启动检查 |
+| `LocalSecrets`、`SelfBlogApplication`、`UserLoginRequest`、`SecurityConfig` | 本地密钥持久化与首次设置状态 |
+| `Login.vue`、`api/user.ts`、`types/user.ts` | 首次设置密码、校验确认、登录 |
+| `backend/Dockerfile`、`backend/docker-compose*.yml`、`.dockerignore`、`docker-config.test.mjs` | 默认启动与密钥持久化 |
+| `DotenvConfig`、`EnvValidationConfig`、`DatabaseConfig`、`DataInitializer`、`META-INF/spring/*.imports` | 配置加载与数据库初始化 |
+| `SysUserController`、`SysUserService`、`SysUserServiceImpl`、`backend/src/test/resources/schema.sql` | 图片更新与列宽校验 |
+| `Home.vue`、`HomeLandscape.vue`、`ArticleList.vue`、`icons.ts` | 布局、响应式封面与统计 |
+| `backend/src/test/java/`、`frontend/src/**/__tests__/`、`frontend/scripts/__tests__/env-docs.test.mjs` | 回归测试 |
+| `README.md`、`backend/{README,DEPLOY}.md`、`frontend/{README,CLAUDE}.md`、`docs/`、`release/README.md`、`.gitignore`、`frontend/public/default-avatar.png` | 合并文档与清理冗余文件 |
+
+## 未发布 — 版本化数据库迁移器 + 置顶/定时发布/回收站/修订历史 + 留言回复与反垃圾（2026-12-12）
+
+### 说明
+
+这一批补的是「单作者博客日常运营真正会用到的能力」：置顶、定时发布、误删恢复、历史版本、作者回复评论。**版本号仍记为 2.0.30（未发布）**，但数据库结构有真实变化——这是本仓库第一次引入「给已有表补列」的手段：
+
+- **启动时自动补列**：新增 `SchemaMigrator`（`schema_migration` 版本表 + 幂等步骤）。SQLite / MySQL / H2 三种方言都走同一套代码路径，方言由 JDBC 驱动自报的产品名判定；列/索引已存在则跳过，**表不存在则整体跳过**（MySQL 老库只有核心表时也能正常启动）。迁移失败会中止启动并在异常消息里给出**可以手动执行的 SQL**。
+- **MySQL 老库的新表**（`post_trash_meta`、`post_revision`）仍按既有流程处理：执行 `backend/migration-selfblog.sql`（`CREATE TABLE IF NOT EXISTS`，可重复执行）。SQLite 的建表脚本每次启动执行，新表自动创建。
+- **四份 schema 文件继续保持同步**，并新增守护测试：迁移器补的每一列必须在三份建表脚本里都存在；`CREATE INDEX` 只能引用同文件 `CREATE TABLE` 声明过的列（后者是本批遇到的真实事故，见「修复」）。
+
+### 新增（后端）
+
+- **版本化迁移器**：`config/db/SchemaMigrator` + `SchemaMigrations`，登记 3 个版本——V1 `blog_post.pinned_at`、V2 `blog_post.scheduled_at`、V3 `guest_comment.parent_id / is_author + idx_guest_comment_parent`。每个版本单独提交，失败不留「已登记但没执行」的版本；并发启动时若另一实例已执行同一 DDL，复核后视为成功。
+- **文章置顶**：`PUT /admin/post/{id}/pin`（仅管理员）；「最新」列表按 `置顶时间倒序 → 发布时间倒序 → id 倒序` 排序（CASE 表达式显式归一 NULL 位置，三种数据库一致）；列表/详情响应带 `pinnedAt`；后台列表可按 `pinned` 筛选。
+- **定时发布**：`blog_post.status = 3`（定时发布中，与「待审核」「已驳回」互不混用）。创建/更新时传 `scheduledAt` 进入队列，或 `PUT /post/{id}/schedule` 重新排期、`PUT /post/{id}/publish-now` 立即发布；后台任务每 30 秒把到点文章改为已发布（`create_time` 改成真正上线时刻，并补话题计数、热度、SEO），**只有确实发布了文章才清缓存**（避免每 30 秒清空四个缓存区）。已发布文章不能改为定时（400）。
+- **回收站**：删除（作者或管理员）时把五个互动计数、标签关联、存活评论/点赞/收藏 ID 记进 `post_trash_meta`；`GET /admin/post/trash`、`PUT /admin/post/trash/{id}/restore`、`DELETE /admin/post/trash/{id}`（物理删除，连带 11 张关联表）。恢复会原样放回计数与标签、只复活删除瞬间仍然有效的子行，并取消置顶。
+- **修订历史**：每次保存前把「改之前的样子」存入 `post_revision`（每篇保留最近 30 条）。`GET /post/{id}/revisions`（不带正文）、`GET …/{revisionId}`（带正文）、`PUT …/{revisionId}/restore`（恢复本身也入历史）、`DELETE …/{revisionId}`。内容指纹（SHA-256，七项可编辑内容）用于跳过「没有任何实质改动」的保存；**修订写入失败只记错误日志，绝不让文章保存失败**。
+- **留言回复**：`POST /admin/guest-comments/{id}/reply`（作者回复，`is_author=1`，昵称取后台「作者名」）；公开列表改为只对顶层留言分页、回复按时间正序挂在父留言的 `replies` 下（响应新增 `parentId` / `isAuthor` / `replies`，向后兼容）。
+- **留言反垃圾**（四道本地闸门，无需外部依赖）：隐藏蜜罐字段 `website`（被填写即拒绝）、最短停留 3 秒（页面打开时间戳，缺失/未来/过快均拒绝）、同访客 10 分钟内重复相同内容、单条留言最多 3 个链接。AI 审核仍在落库后异步执行，两者互补。
+
+### 新增（前端）
+
+- **编辑器**：侧栏新增「发布设置」——置顶开关（仅管理员可见）、定时发布时间与「定时发布 / 改到新时间」、定时中文状态提示与「立即发布」、「历史版本」抽屉（列出各版本并可恢复/删除，恢复前确认会先存当前内容）。
+- **文章管理**：置顶/取消置顶行内操作、标题前「置顶」徽标、定时状态与预定时间展示、状态筛选新增「定时发布中」；「回收站」视图（搜索、删除时间、删除前阅读量、恢复、彻底删除）。
+- **留言区**：楼层展示（回复挂在父留言下、按时间正序）、「作者」徽标、蜜罐字段与打开时间戳随提交带上；后台评论管理页每条顶层留言可直接「以站长身份回复」。
+
+### 修复（本批审计中发现并已实测复现）
+
+- **客户端 IP 可被任意伪造**（安全）：`server.forward-headers-strategy: framework` 会让 `ForwardedHeaderFilter` 用任何人都能伪造的 `X-Forwarded-For` / `Forwarded: for=` 改写 `getRemoteAddr()`。实测在局域网用基线 JAR 伪造 IP 成功写入审计日志。修复为「以真实 TCP 对端为信任起点、从右向左逐个跳过白名单代理」；`LogUtils.getClientIp` 成为唯一来源（新增守护测试禁止别处直接读 `getRemoteAddr()`）。
+- **MySQL 上两处统计排序失效**：`ORDER BY "date"` 在未开 `ANSI_QUOTES` 的 MySQL 里是**字符串常量**，等于按常量排序，`countPostsGroupByDate` / `countUsersGroupByDate` 的顺序在真实 MySQL 上没有任何保证。改为 `ORDER BY DATE(create_time)`，并新增 SQL 可移植性守护测试（防「双引号别名进 ORDER BY」再次出现）。
+- **刷新令牌端点判定过宽**：`JwtAuthenticationFilter` 用 `endsWith("/user/refresh")`，任何以该后缀结尾的未知路径都被当成刷新端点放行；改为精确匹配 `/api/user/refresh` 与 `/user/refresh`。
+- **后台文章列表返回全文**：`GET /admin/post/list` 把每篇文章正文都查出来再序列化（单篇上限 30 万字符）。改为查询不取 `content` 列、响应也不带正文（用捕获真实 SQL 的测试固定该契约）。
+- **相册文件与事务不一致**：删除相册/照片在事务提交前就删物理文件（回滚后数据库还有、文件已没了）；批量上传中途失败会在磁盘留下孤儿文件。改为提交后再删、回滚时清理新写入的文件。
+- **SQLite 启动脚本在新表之前中止**（本批实测发现）：脚本里给 `guest_comment.parent_id` 建索引的语句执行在「补列」之前，老库上必然失败，`ResourceDatabasePopulator` 遇错即停 → 脚本末尾的新表 `post_revision` / `post_trash_meta` 建不出来，升级后修订历史接口 500。修复：启动脚本只引用本文件 `CREATE TABLE` 声明过的列（该索引交给迁移器 V3），并新增守护测试。
+
+### 第二批（2026-12-12，同日）
+
+- **随机一文**：`GET /post/random`（公开只读，按「总数 + 随机页号」抽样，不用方言各异的 `ORDER BY RAND()`）；首页「最新」列表旁新增「随便看看」。
+- **JSON Feed 1.1**：`/feed.json`，与 RSS/Atom 同源同缓存区（同一份已发布元数据 + 同一渲染入口）；`index.html` 与 SSR 页面自动发现多一条 `application/feed+json`。
+- **相册封面与排序**：`PUT /admin/albums/{id}/cover/{photoId}`、`DELETE /admin/albums/{id}/cover`、`PUT /admin/albums/{id}/photos/order`（整份顺序、幂等、必须恰好覆盖全部照片）；后台相册页每张照片可「设为封面」、前移/后移，当前封面有角标与外描边。
+- **访客来源**：`visitor_event.referrer_host`（迁移 V4 + `idx_visitor_event_host_time`），埋点从 Referer 解析外部域名（去 `www.`、小写；站内跳转与直接访问记 null）；看板新增「来源网站」Top 8 面板。
+- **阅读体验**：文章页 `J/K` 翻篇、`?` 打开快捷键帮助、`Esc` 关闭（输入框内与带修饰键时一律不劫持）；**阅读位置记忆**按文章保存滚动比例，重新打开自动回到上次位置（≥95% 视为读完并清空，预览模式不记录）。
+- 未做：IndexNow 主动推送（需要外部服务与 key 文件，按「可选」保留）；C9 导入导出、C12 系统信息页、C13 媒体库仍在计划中。
+
+### 验证
+
+- 后端全量：**1606 个测试 / 0 失败**（基线 1493，新增 113），其中迁移器 11 项（真实 SQLite 文件库 + H2 内存库）、四份 schema 对齐 4 项、置顶/定时 10 项、回收站 7 项、修订 7 项、留言 21 项（含反垃圾与作者回复新增 8 项）、控制器契约新增 16 项、随机一文 3 项、JSON Feed 1 项、相册封面与排序 2 项、访客来源 2 项。
+- 前端六道门禁全绿：`lint:check`（0 警告）、`format:check`、`type-check`、`test:run`（**65 文件 / 680 测试**，基线 667）、`test:deployment`（29/29）、`build`。
+- **真实老库升级实测**：用基线版本跑出来的 SQLite 库（`blog_post` 无 `pinned_at`、`guest_comment` 无 `parent_id`）启动本批 JAR —— 迁移器自动应用 V1/V2/V3，二次启动显示「无待执行迁移」；修好脚本顺序后在同一「半升级」库上重启，缺失的新表被补建；第二批在同一个已升到 V3 的库上再启一次，只应用了 V4（`本次应用了 1 个迁移：[4]`）。
+- **单 JAR 端到端 32 项全通过**（真实 HTTP + 管理员登录 + 老库）：置顶与列表排序、定时创建/立即发布、两版修订与恢复、删除→回收站→恢复、访客留言→站长回复→楼层展示、打开即提交与蜜罐均被反垃圾拒绝；第二批追加：随机一文、JSON Feed（版本与条目正文）、访客来源列表、建相册→上传两张照片→设封面→重排→公开相册顺序与封面生效。
+- 仍未验证（与基线一致）：真实 MySQL 8（由 CI 的 mysql job 覆盖，本地无实例）、真实 Vercel 部署与搜索引擎收录。
+
+### 影响文件
+
+| 区域 | 文件 |
+| --- | --- |
+| 迁移器 | `backend/src/main/java/com/selfblog/config/db/SchemaMigrator.java`、`SchemaMigrations.java`、`DatabaseConfig.java` |
+| 发布/置顶/定时 | `service/post/PostPublishService(Impl)`、`service/post/ScheduledPostPublisher`、`service/post/PostCacheEvictor` |
+| 回收站 | `service/post/PostTrashService(Impl)`、`entity/PostTrashMeta`、`mapper/PostTrashMetaMapper`、`BlogPostMapper(.xml)` 回收站语句 |
+| 修订历史 | `service/post/PostRevisionService(Impl)`、`entity/PostRevision`、`mapper/PostRevisionMapper(.java/.xml)`、`utils/PostContentFingerprint` |
+| 留言 | `GuestCommentService(Impl)`、`GuestComment`/`GuestCommentVO`/`GuestCommentRequest`/`AdminReplyRequest`、`AdminGuestCommentController` |
+| 控制器 | `BlogPostController`、`AdminPostController`、`BlogPostService(Impl)`、`PostQueryServiceImpl` |
+| 数据库 | `schema-fresh-install.sql`、`migration-selfblog.sql`、`schema-sqlite.sql`、`src/test/resources/schema.sql`（`pinned_at`/`scheduled_at`/`parent_id`/`is_author` + `post_trash_meta`/`post_revision`） |
+| 前端 | `api/post.ts`、`api/admin.ts`、`api/public-interactions.ts`、`types/post.ts`、`views/post/PostEdit.vue`、`views/post/PostDetail.vue`、`views/admin/Posts.vue`、`views/admin/Comments.vue` |
+| 安全/修复 | `utils/LogUtils.java`、`config/security/JwtAuthenticationFilter.java`、`mapper/SysUserMapper.xml`、`service/site/impl/PhotoAlbumServiceImpl.java` |
+| 测试 | `config/db/SchemaMigratorTest`、`SchemaFilesParityTest`、`service/post/impl/{PostPublish,PostTrash,PostRevision}ServiceTest`、`service/site/impl/GuestCommentServiceImplTest`、`controller/{BlogPost,AdminPost}ControllerTest`、`utils/{PostContentFingerprint,ForwardedHeaderFilterClientIp,ClientIpSingleSourceGuard}Test`、`mapper/MapperSqlPortabilityGuardTest`、前端 `PostEdit/PostDetail/Comments` 测试 |
+
+---
+
 ## v2.0.30 (2026-10-23 → 2026-11-21)
 
 本版本收编 2026-10-23 → 2026-11-19 之间的**八个开发批次**（页面横幅 + 玻璃感默认开启 + 后台信息架构重排、文章链接跳转修复 + Markdown 渲染链路统一、编辑器「链接」按钮方向修正、AI 写作助手扩展 + 读写路径提速 + 外观呈现五维、相关阅读 + 归档轻量端点 + AI 翻译 + 侧栏/目录自定义、摘要卡 + 搜索联想 + 面包屑 SEO + 链接样式、语法高亮 + 全文订阅 + 版权行、全站 UI 重做 + 动效系统 + 性能与 SEO 优化 + 标签索引），以及 2026-11-21 的**全仓深度审计修复批**。全部改动经 CI 四个 job 真实执行验证（后端 H2 全量、前端全部门禁、**真实 MySQL 8** 全量、Docker 构建健康检查）；**数据库 schema 全程零变动**（新增能力全部走既有 `site_setting` KV 表、独立表或聚合查询，无新列）。
@@ -551,7 +648,7 @@ v2.0.30 开发批次（版本号随下一次发版统一 bump），三个方向�
 
 ### 说明
 
-用户反馈（原话）：「编辑器那个链接按钮错了，[https://nas.starsx.top/s/ed86e4d17a07425198](url)，这是它给的，方向反了。」
+用户反馈（原话）：「编辑器那个链接按钮错了，`[https://nas.starsx.top/s/ed86e4d17a07425198](url)`，这是它给的，方向反了。」
 
 在编辑器里选中一段**已经存在的地址**再点工具栏「链接」按钮，旧实现不管选中内容是什么，一律把选中内容当**链接文字**、href 留占位符，于是产出 `[https://nas.starsx.top/s/ed86e4d17a07425198](url)` —— 括号方向反了：可读文字位置塞了地址，可跳转的 href 位置留着 `url` 占位符。这正是上一批修掉的「点链接跳到本站 404」的同源问题：`url` 是相对路径。
 
@@ -655,7 +752,7 @@ v2.0.30 开发批次（版本号随下一次发版统一 bump），三个方向�
 - **位置 4（页面编辑器的 SEO 档）**：页面级 SEO 与「SEO 管理」页（文章级）职责重叠，而页面编辑器是作者配置页面的地方，不该塞搜索元数据。
 - **位置 5（网站设置太杂）**：7 段平铺表单混了「站点资料 / 外观 / 内容互动 / 系统安全 / AI 集成」五类关注点。
 
-设计稿与验收清单见 [`docs/frontend-redesign-plan.md`](docs/frontend-redesign-plan.md)。
+本轮设计稿已归档，可通过 `git show 9cb4b57:docs/frontend-redesign-plan.md` 查看。
 
 ### 新增（页面横幅：位置 1 与位置 3）
 

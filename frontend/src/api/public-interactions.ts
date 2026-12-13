@@ -16,6 +16,12 @@ export interface GuestComment {
   content: string
   status: number
   createTime: string
+  /** 父留言ID：空=顶层留言，有值=对某条留言的回复 */
+  parentId?: number | null
+  /** 是否站长的回复：1=作者回复（前端加作者徽标） */
+  isAuthor?: number
+  /** 顶层留言下的回复（后端按时间正序挂在父留言上） */
+  replies?: GuestComment[]
 }
 
 export const publicInteractionApi = {
@@ -40,6 +46,10 @@ export const publicInteractionApi = {
     postId: number
     nickname: string
     content: string
+    /** 打开留言框那一刻的时间戳（epoch 毫秒）：后端据此拒绝「打开即提交」的脚本 */
+    startedAt: number
+    /** 蜜罐字段：真实用户永远留空，自动化脚本会按字段名填充 */
+    website?: string
   }): Promise<ApiResponse<number>> {
     return api.post('/guest-comments', { ...data, visitorId: getVisitorId() })
   },
@@ -55,5 +65,9 @@ export const publicInteractionApi = {
   },
   deleteComment(id: number): Promise<ApiResponse> {
     return api.delete(`/admin/guest-comments/${id}`)
+  },
+  /** 站长回复某条顶层留言（作者回复），返回新留言的 id */
+  replyToComment(id: number, content: string): Promise<ApiResponse<number>> {
+    return api.post(`/admin/guest-comments/${id}/reply`, { content })
   }
 }

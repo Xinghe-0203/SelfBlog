@@ -6,17 +6,21 @@ import Icon from '@/components/common/Icon.vue'
 import type { Post } from '@/types'
 
 const props = withDefaults(
-  defineProps<{ posts: Post[]; featured?: boolean; heading?: 'h2' | 'h3' }>(),
+  defineProps<{ posts: Post[]; featured?: boolean; introCover?: string; heading?: 'h2' | 'h3' }>(),
   { heading: 'h3' }
 )
 const failed = ref(new Set<string>())
-const cover = (post: Post) => getSafeImageUrl(post.coverImage, '')
-// 阅读时长按 post.id 记忆成 Map：estimateReadMinutes 要对全文跑多趟正则，
-// 模板里每次渲染逐条重算太贵。Post.id 必填，Map 与同一数组同源，get 不会落空。
+function cover(post: Post): string {
+  const src = getSafeImageUrl(post.coverImage || post.coverUrl, '')
+  return post === props.posts[0] && src === props.introCover ? '' : src
+}
+// 列表接口通常只返回摘要，仅在有正文时才估算阅读时长。
 const readMinutes = computed(
   () =>
     new Map(
-      props.posts.map((post): [number, number] => [post.id, estimateReadMinutes(post.content)])
+      props.posts
+        .filter((post) => post.content?.trim())
+        .map((post): [number, number] => [post.id, estimateReadMinutes(post.content)])
     )
 )
 </script>
@@ -31,9 +35,12 @@ const readMinutes = computed(
     >
       <div class="article-row-main">
         <div class="article-meta">
-          <time :datetime="post.createTime">{{
-            formatDate(post.createTime, 'YYYY年MM月DD日')
-          }}</time>
+          <span v-if="post.pinnedAt" class="article-pin"><Icon name="pin" :size="13" />置顶</span>
+          <time
+            v-if="post.createTime || post.createdAt"
+            :datetime="post.createTime || post.createdAt"
+            >{{ formatDate(post.createTime || post.createdAt, 'YYYY年MM月DD日') }}</time
+          >
           <span v-if="post.category" class="article-category">{{ post.category }}</span>
         </div>
         <component :is="heading" class="article-title"
@@ -48,9 +55,12 @@ const readMinutes = computed(
               tag.name
             }}</router-link>
           </div>
-          <span class="reading-time"
+          <span v-if="readMinutes.has(post.id)" class="reading-time"
             ><Icon name="clock" :size="13" />{{ readMinutes.get(post.id) }} 分钟阅读</span
           >
+          <span v-else-if="post.viewCount != null" class="reading-time">
+            <Icon name="eye" :size="15" />{{ post.viewCount }} 次阅读
+          </span>
         </div>
       </div>
       <router-link
@@ -83,6 +93,7 @@ const readMinutes = computed(
    差别全部由 CSS 完成 —— 列表组件的语义与可访问性结构保持不变。 */
 .article-list {
   padding-inline: 26px;
+  container-type: inline-size;
   border: 1px solid var(--border-light);
   border-radius: var(--radius-xl);
   /* 浮起档：纯色画布别名回 --surface-primary（逐像素不变），壁纸画布上是纸面之上的一档。 */
@@ -115,11 +126,22 @@ const readMinutes = computed(
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px 12px;
+  gap: 8px 12px;
   color: var(--text-muted);
   font-size: var(--text-2xs);
 }
+.article-pin {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: var(--radius-sm);
+  color: color-mix(in srgb, var(--accent) 67%, var(--text-primary));
+  background: var(--accent-light);
+  font-weight: 600;
+}
 .article-category {
+  overflow-wrap: anywhere;
   padding: 1px 8px;
   border-radius: var(--radius-full);
   background: var(--surface-tertiary);
@@ -127,8 +149,8 @@ const readMinutes = computed(
   font-size: var(--text-2xs);
 }
 .article-title {
-  margin: 9px 0 0;
-  font-size: var(--text-lg);
+  margin: 10px 0 0;
+  font-size: var(--text-xl);
   font-weight: 650;
   line-height: 1.5;
   letter-spacing: -0.015em;
@@ -138,7 +160,7 @@ const readMinutes = computed(
   color: var(--text-primary);
   transition: color var(--transition-fast);
 }
-.article-title a:hover {
+.article-title a:is(:hover, :focus-visible) {
   color: var(--accent);
 }
 .article-summary {
@@ -158,15 +180,22 @@ const readMinutes = computed(
   align-items: center;
   flex-wrap: wrap;
   gap: 8px 16px;
-  margin-top: 13px;
+  margin-top: 14px;
 }
 .article-tags {
+  min-width: 0;
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
 }
+.article-tags a::before {
+  content: '#';
+  color: var(--accent);
+  margin-right: 3px;
+}
 .article-tags a {
-  padding: 2px 9px;
+  overflow-wrap: anywhere;
+  padding: 3px 9px;
   border-radius: var(--radius-full);
   color: var(--text-secondary);
   background: var(--surface-tertiary);
@@ -188,9 +217,9 @@ const readMinutes = computed(
   font-size: var(--text-2xs);
 }
 .row-cover {
-  flex: 0 0 132px;
-  width: 132px;
-  height: 92px;
+  flex: 0 0 24%;
+  width: 24%;
+  aspect-ratio: 3 / 2;
   overflow: hidden;
   border-radius: var(--radius-lg);
   background: var(--bg-secondary);
@@ -212,12 +241,8 @@ const readMinutes = computed(
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   align-items: center;
-  gap: 28px;
-  padding-block: 28px 30px;
-}
-/* 只有真的带封面时才分两栏；没有封面的文章不能空出一列 300px 的白地。 */
-.article-list--featured .article-row:first-child:has(.row-cover) {
-  grid-template-columns: minmax(0, 1fr) 300px;
+  gap: 24px;
+  padding-block: 24px 26px;
 }
 .article-list--featured .article-row:first-child .article-title {
   font-size: var(--text-2xl);
@@ -232,21 +257,22 @@ const readMinutes = computed(
 .article-list--featured .article-row:first-child .row-cover {
   flex: none;
   width: 100%;
-  height: 186px;
+  aspect-ratio: 16 / 10;
   border-radius: var(--radius-lg);
 }
-.article-list--featured .article-row:first-child + .article-row {
-  border-top-color: var(--border-light);
+/* 按实际列表宽度分栏，兼顾后台配置的窄版页面和手机。 */
+@container (min-width: 580px) {
+  .article-list--featured .article-row:first-child:has(.row-cover) {
+    grid-template-columns: minmax(0, 1fr) 38%;
+  }
 }
-
-@media (max-width: 760px) {
+@container (max-width: 579px) {
   .article-list--featured .article-row:first-child {
-    grid-template-columns: minmax(0, 1fr);
     gap: 16px;
   }
   .article-list--featured .article-row:first-child .row-cover {
     order: -1;
-    height: 168px;
+    aspect-ratio: 2 / 1;
   }
   .article-list--featured .article-row:first-child .article-title {
     font-size: var(--text-xl);
@@ -263,15 +289,15 @@ const readMinutes = computed(
     padding-block: 20px;
   }
   .article-title {
-    font-size: var(--text-base);
+    font-size: var(--text-lg);
   }
-  .article-list--featured .article-row:first-child .article-title {
-    font-size: var(--text-xl);
+  .article-list--featured .article-row:first-child .article-summary {
+    font-size: var(--text-sm);
   }
   .row-cover {
     flex-basis: 78px;
     width: 78px;
-    height: 78px;
+    aspect-ratio: 1;
     border-radius: var(--radius);
   }
   .article-meta {

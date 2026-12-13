@@ -121,15 +121,11 @@ jobs:
       - name: Start container and wait for the real app
         run: |
           docker run -d --name selfblog-ci -p 8825:8825 \
-            -e DB_TYPE=sqlite \
-            -e JWT_SECRET=ci-only-jwt-secret-0123456789abcdefghijklmn \
-            -e JWT_EXPIRATION=86400000 \
-            -e JWT_REFRESH_EXPIRATION=604800000 \
-            -e ADMIN_PASSWORD=ci-only-admin-password \
             selfblog:ci
           ready=0
           for attempt in $(seq 1 60); do
-            if curl -fsS http://127.0.0.1:8825/actuator/health > /dev/null; then
+            if curl -fsS http://127.0.0.1:8825/actuator/health > /dev/null &&
+               curl -fsS http://127.0.0.1:8825/api/user/setup-required | grep -Eq '"data":[[:space:]]*true'; then
               echo "healthy after ${attempt} attempt(s)"
               ready=1
               break
@@ -147,6 +143,8 @@ jobs:
             exit 1
           fi
           curl -fsS http://127.0.0.1:8825/actuator/health
+          docker exec selfblog-ci test -s /app/data/.selfblog/jwt.key
+          docker exec selfblog-ci test -s /app/data/.selfblog/setup-code.txt
           # 服务端渲染的公开阅读 HTML 必须真实可用（不是空壳）
           curl -fsS http://127.0.0.1:8825/ | grep -q 'seo-reading'
       - name: Container logs on failure

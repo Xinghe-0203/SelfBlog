@@ -15,8 +15,11 @@ public class AdminPostQueryRequest {
     @Schema(description = "搜索关键词（标题/内容）")
     private String keyword;
 
-    @Schema(description = "文章状态：0=待审核，1=已发布，2=已驳回")
+    @Schema(description = "文章状态：0=待审核，1=已发布，2=已驳回，3=定时发布中")
     private Integer status;
+
+    @Schema(description = "按置顶筛选：true=只看置顶，false=只看未置顶，不传=不筛选")
+    private Boolean pinned;
 
     @Schema(description = "作者用户ID")
     private Long userId;

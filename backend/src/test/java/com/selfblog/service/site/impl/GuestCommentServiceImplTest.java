@@ -107,6 +107,9 @@ class GuestCommentServiceImplTest {
         request.setVisitorId(visitorId);
         request.setNickname(nickname);
         request.setContent(content);
+        // 反垃圾闸门要求「打开留言框到提交至少 3 秒」：既有用例统一模拟成 10 秒前打开。
+        // 与反垃圾相关的用例自己再覆盖 startedAt（缺失/太近）。
+        request.setStartedAt(System.currentTimeMillis() - 10_000L);
         return request;
     }
 
@@ -320,5 +323,132 @@ class GuestCommentServiceImplTest {
 
     private void whenCommentModerationEnabled(boolean enabled) {
         org.mockito.Mockito.when(configProvider.commentModerationEnabled()).thenReturn(enabled);
+    }
+
+    // ==================== (f) 反垃圾闸门 ====================
+
+    @Test
+    @DisplayName("蜜罐字段被填写（机器人特征）→ 400 且不落库")
+    void honeypotRejectsBots() {
+        GuestCommentRequest bot = request(VISITOR_ID, "访客甲", "买链接吗 http://spam.example");
+        bot.setWebsite("https://spam.example");
+
+        BusinessException ex = assertThrows(BusinessException.class, () ->
+                guestCommentService.createComment(bot));
+        assertEquals(400, ex.getCode());
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM guest_comment", Integer.class));
+    }
+
+    @Test
+    @DisplayName("缺少开框时间戳 / 提交太快 / 时间戳在未来 → 400（旧版页面提示刷新）")
+    void timeTrapRejectsTooFastAndMissingTimestamps() {
+        GuestCommentRequest missing = request(VISITOR_ID, "访客甲", "内容");
+        missing.setStartedAt(null);
+        assertEquals(400, assertThrows(BusinessException.class, () ->
+                guestCommentService.createComment(missing)).getCode());
+
+        GuestCommentRequest tooFast = request(VISITOR_ID, "访客甲", "内容");
+        tooFast.setStartedAt(System.currentTimeMillis());
+        assertEquals(400, assertThrows(BusinessException.class, () ->
+                guestCommentService.createComment(tooFast)).getCode());
+
+        GuestCommentRequest future = request(VISITOR_ID, "访客甲", "内容");
+        future.setStartedAt(System.currentTimeMillis() + 60_000L);
+        assertEquals(400, assertThrows(BusinessException.class, () ->
+                guestCommentService.createComment(future)).getCode());
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM guest_comment", Integer.class));
+    }
+
+    @Test
+    @DisplayName("同一访客十分钟内重复相同内容 → 400；换访客或换内容则放行")
+    void duplicateContentIsRejectedPerVisitor() {
+        assertNotNull(guestCommentService.createComment(request(VISITOR_ID, "访客甲", "完全一样的话")));
+
+        BusinessException duplicate = assertThrows(BusinessException.class, () ->
+                guestCommentService.createComment(request(VISITOR_ID, "访客甲", "完全一样的话")));
+        assertEquals(400, duplicate.getCode());
+
+        assertNotNull(guestCommentService.createComment(request(OTHER_VISITOR_ID, "访客乙", "完全一样的话")),
+                "别的访客说同样的话不是刷屏");
+        assertNotNull(guestCommentService.createComment(request(VISITOR_ID, "访客甲", "换一句话")),
+                "同一访客换内容正常");
+    }
+
+    @Test
+    @DisplayName("链接超过 3 个 → 400；恰好 3 个放行")
+    void linkCountIsCapped() {
+        GuestCommentRequest tooMany = request(VISITOR_ID, "访客甲",
+                "看这里 http://a.example www.b.example https://c.example 还有 wWw.d.example");
+        assertEquals(400, assertThrows(BusinessException.class, () ->
+                guestCommentService.createComment(tooMany)).getCode());
+
+        assertNotNull(guestCommentService.createComment(request(VISITOR_ID, "访客甲",
+                "三个链接 http://a.example http://b.example http://c.example")));
+    }
+
+    @Test
+    @DisplayName("countLinks 只数 http(s):// 与裸 www.，普通文字不算")
+    void countLinksOnlyCountsUrlLikeTokens() {
+        assertEquals(0, GuestCommentServiceImpl.countLinks("没有链接的一段话"));
+        assertEquals(2, GuestCommentServiceImpl.countLinks("http://a.example 和 www.b.example"));
+        assertEquals(0, GuestCommentServiceImpl.countLinks(null));
+    }
+
+    // ==================== (g) 站长回复与楼层 ====================
+
+    private Long seedTopLevel(String content) {
+        return guestCommentService.createComment(request(VISITOR_ID, "访客甲", content));
+    }
+
+    @Test
+    @DisplayName("站长回复：is_author=1、parent_id 正确、昵称取作者名（未配置时「站长」）")
+    void authorReplyIsMarkedAndNamedFromSettings() {
+        Long parentId = seedTopLevel("读者留言二");
+
+        Long replyId = guestCommentService.replyToComment(parentId, "谢谢你的留言");
+
+        assertEquals(1, jdbc.queryForObject("SELECT is_author FROM guest_comment WHERE id = ?", Integer.class, replyId));
+        assertEquals(parentId, jdbc.queryForObject("SELECT parent_id FROM guest_comment WHERE id = ?", Long.class, replyId));
+        assertEquals("站长", jdbc.queryForObject("SELECT nickname FROM guest_comment WHERE id = ?", String.class, replyId));
+        assertEquals(POST_ID, jdbc.queryForObject("SELECT post_id FROM guest_comment WHERE id = ?", Long.class, replyId));
+    }
+
+    @Test
+    @DisplayName("回复的回复 / 隐藏的留言 / 不存在的留言 → 400/400/404")
+    void replyTargetsAreValidated() {
+        Long parentId = seedTopLevel("顶层留言");
+        Long replyId = guestCommentService.replyToComment(parentId, "一条回复");
+
+        assertEquals(400, assertThrows(BusinessException.class, () ->
+                guestCommentService.replyToComment(replyId, "回复的回复")).getCode(),
+                "只允许回复顶层留言");
+        assertEquals(404, assertThrows(BusinessException.class, () ->
+                guestCommentService.replyToComment(999999L, "不存在")).getCode());
+
+        // 被隐藏的留言不回复：它本身对读者不可见，回复会变成一条悬空的对话
+        Long hiddenId = seedTopLevel("马上被隐藏的顶层");
+        guestCommentService.updateStatus(hiddenId, 0);
+        assertEquals(400, assertThrows(BusinessException.class, () ->
+                guestCommentService.replyToComment(hiddenId, "回复隐藏留言")).getCode());
+    }
+
+    @Test
+    @DisplayName("公开列表：顶层留言分页，回复挂在父留言下（按时间正序）")
+    void publicListNestsRepliesUnderParents() {
+        Long first = seedTopLevel("较早的顶层");
+        Long second = seedTopLevel("较晚的顶层");
+        guestCommentService.replyToComment(first, "回复一");
+        guestCommentService.replyToComment(first, "回复二");
+
+        var page = guestCommentService.getPublicComments(POST_ID, 1, 20);
+        assertEquals(2, page.getTotal(), "总数只算顶层留言");
+        assertEquals(2, page.getRecords().size());
+        // 顶层按时间倒序：较晚的在前
+        assertEquals(second, page.getRecords().get(0).getId());
+        assertEquals(first, page.getRecords().get(1).getId());
+        assertEquals(2, page.getRecords().get(1).getReplies().size());
+        assertEquals("回复一", page.getRecords().get(1).getReplies().get(0).getContent());
+        assertEquals(1, page.getRecords().get(1).getReplies().get(0).getIsAuthor());
+        assertEquals(List.of(), page.getRecords().get(0).getReplies(), "没有回复的顶层是空列表");
     }
 }

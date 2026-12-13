@@ -39,6 +39,13 @@ class BlogPostServiceImplTest {
     @MockBean
     private com.selfblog.mapper.BlogTagMapper blogTagMapper;
 
+    /**
+     * 只在这条「修订写入失败」的用例里用到：把它换成 mock 才能在真实服务里注入一次异常，
+     * 又不必对共享测试库做 DDL（H2 的 DDL 会隐式提交，会把本类事务里的数据留下来污染别的测试类）。
+     */
+    @MockBean
+    private com.selfblog.service.post.PostRevisionService postRevisionService;
+
     private PostCreateRequest validPostRequest;
     private Long testUserId = 1L;
     private Long testPostId = 100L;
@@ -195,6 +202,33 @@ class BlogPostServiceImplTest {
         // When & Then
         assertDoesNotThrow(() ->
                 blogPostService.updatePost(validPostRequest, testUserId, false));
+    }
+
+    @Test
+    @DisplayName("修订历史写入失败不影响文章保存（缺表/写库异常都必须被吞掉）")
+    void revisionFailureDoesNotBreakPostUpdate() {
+        // Given：一个已发布的旧文章，以及一个「写修订就抛异常」的修订服务
+        validPostRequest.setId(testPostId);
+        validPostRequest.setTitle("新标题");
+        validPostRequest.setContent("新正文");
+
+        BlogPost existingPost = new BlogPost();
+        existingPost.setId(testPostId);
+        existingPost.setUserId(testUserId);
+        existingPost.setTitle("旧标题");
+        existingPost.setContent("旧正文");
+        existingPost.setStatus(1);
+        when(blogPostMapper.selectById(testPostId)).thenReturn(existingPost);
+        when(postRevisionService.saveRevisionIfChanged(any(), anyList(), any(String.class), any()))
+                .thenThrow(new IllegalStateException("模拟：post_revision 表不存在"));
+
+        // When
+        assertDoesNotThrow(() -> blogPostService.updatePost(validPostRequest, testUserId, false));
+
+        // Then：正文照常写进去了
+        org.mockito.ArgumentCaptor<BlogPost> captor = org.mockito.ArgumentCaptor.forClass(BlogPost.class);
+        org.mockito.Mockito.verify(blogPostMapper).updateById(captor.capture());
+        assertEquals("新正文", captor.getValue().getContent());
     }
 
     @Test

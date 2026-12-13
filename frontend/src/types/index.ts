@@ -44,7 +44,10 @@ export type {
   PostListParams,
   PostSearchParams,
   Draft,
-  PostMedia
+  PostMedia,
+  PostRevision,
+  TrashPost,
+  RandomPostItem
 } from './post'
 
 // 评论类型

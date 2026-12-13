@@ -1,4 +1,4 @@
-import { after, before, test } from 'node:test'
+import { before, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -56,23 +56,20 @@ test('.env.example 的每一行都是 KEY=VALUE，没有引号 / export / 行内
   }
 })
 
-test('backend/.env.example 覆盖所有必填键，且不包含已废弃键', () => {
-  for (const key of ['DB_TYPE', 'DB_URL_SQLITE', 'JWT_SECRET', 'ADMIN_PASSWORD', 'SERVER_PORT']) {
-    assert.match(backendEnv, new RegExp(`^${key}=`, 'm'), `backend/.env.example 缺少 ${key}`)
+test('默认启动无需 .env，凭据可以显式覆盖', () => {
+  assert.deepEqual(effectiveLines(backendEnv), [])
+  for (const key of ['JWT_SECRET', 'ADMIN_PASSWORD', 'DB_TYPE', 'DB_URL_SQLITE', 'SERVER_PORT']) {
+    assert.match(backendEnv, new RegExp(`^# ${key}=`, 'm'))
   }
-  // ENV_VALIDATION_ENABLED 已废弃：验证现在无条件执行，保留这个键只会误导。
-  assert.doesNotMatch(
-    effectiveLines(backendEnv).join('\n'),
-    /^ENV_VALIDATION_ENABLED=/m,
-    'ENV_VALIDATION_ENABLED 已废弃，不要在生效行里出现'
-  )
   // .env 优先于真实环境变量这条坑必须写在文件里，否则容器部署会反复踩。
   assert.match(backendEnv, /优先级高于/, '必须说明 .env 会覆盖平台注入的环境变量')
 })
 
-test('frontend/.env.example 标明只用于本地开发', () => {
-  assert.match(frontendEnv, /本地开发/, '必须写明这个文件只影响 npm run dev')
-  assert.match(frontendEnv, /^VITE_API_TARGET=/m, '开发代理目标必须给出')
+test('frontend/.env.example 只列出开发代理与可选的标题兜底', () => {
+  assert.match(frontendEnv, /本地开发/)
+  assert.deepEqual(effectiveLines(frontendEnv), ['VITE_API_TARGET=http://localhost:8825'])
+  assert.match(frontendEnv, /^# VITE_APP_TITLE=/m)
+  assert.doesNotMatch(frontendEnv, /VITE_API_BASE_URL|VITE_APP_VERSION/)
 })
 
 /**
@@ -93,8 +90,4 @@ test('.gitignore 明确忽略 fat JAR 与前端产物', async () => {
     rules(frontendIgnore).includes('dist/'),
     'frontend/.gitignore 必须忽略 dist/（前端产物由构建生成）'
   )
-})
-
-after(() => {
-  // 无全局状态需要清理
 })

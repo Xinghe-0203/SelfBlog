@@ -50,6 +50,8 @@ CREATE TABLE IF NOT EXISTS blog_post (
     reviewer_id       INTEGER         DEFAULT NULL,
     review_time       TEXT            DEFAULT NULL,
     reject_reason     TEXT            DEFAULT NULL,
+    pinned_at         TEXT            DEFAULT NULL,
+    scheduled_at      TEXT            DEFAULT NULL,
     create_time       TEXT            DEFAULT (datetime('now','localtime')),
     update_time       TEXT            DEFAULT (datetime('now','localtime')),
     is_deleted        INTEGER         DEFAULT 0
@@ -502,8 +504,11 @@ CREATE TABLE IF NOT EXISTS visitor_event (
     user_agent TEXT DEFAULT NULL,
     page_path TEXT NOT NULL,
     referrer TEXT DEFAULT NULL,
+    referrer_host TEXT DEFAULT NULL,
     create_time TEXT DEFAULT (datetime('now','localtime'))
 );
+-- referrer_host 的索引不放这里：老库的 visitor_event 还没有这一列（由迁移器 V4 补），
+-- 在本脚本里建索引会让老库上的脚本整段中止（与 guest_comment.parent_id 同一教训）。
 CREATE INDEX IF NOT EXISTS idx_visitor_event_time ON visitor_event (create_time);
 CREATE INDEX IF NOT EXISTS idx_visitor_event_visitor_time ON visitor_event (visitor_hash, create_time);
 CREATE INDEX IF NOT EXISTS idx_visitor_event_path_time ON visitor_event (page_path, create_time);
@@ -525,9 +530,18 @@ CREATE TABLE IF NOT EXISTS guest_comment (
     nickname TEXT NOT NULL,
     content TEXT NOT NULL,
     status INTEGER DEFAULT 1,
+    parent_id INTEGER DEFAULT NULL,
+    is_author INTEGER DEFAULT 0,
     create_time TEXT DEFAULT (datetime('now','localtime'))
 );
 CREATE INDEX IF NOT EXISTS idx_guest_comment_post ON guest_comment (post_id, status, create_time);
+-- 注意：parent_id 的索引**不能**写在这里。本脚本每次启动先于迁移器执行，而老库的 guest_comment
+-- 还没有 parent_id（该列由 SchemaMigrator 的 V3 补上）。在这里建索引会让老库上的脚本在这一条
+-- 失败并整体中止（ResourceDatabasePopulator 遇错即停），脚本末尾的新表（post_trash_meta /
+-- post_revision）就建不出来，表现为「升级后修订历史 500」——老库实测已复现。
+-- 这条索引由迁移器 V3 的 createIndex 步骤创建（对全新库与老库都生效）。
+-- 守护测试 SchemaFilesParityTest 会检查：本文件里的 CREATE INDEX 只能引用同一份
+-- CREATE TABLE 里声明过的列。
 
 CREATE TABLE IF NOT EXISTS photo_album (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -566,3 +580,40 @@ CREATE TABLE IF NOT EXISTS post_seo (
     update_time      TEXT        NOT NULL DEFAULT (datetime('now','localtime'))
 );
 CREATE INDEX IF NOT EXISTS idx_post_seo_generated_at ON post_seo (generated_at);
+
+-- 回收站快照：文章软删除时会清零五个计数并软删关联行，这里记下删除瞬间的原值，恢复时原样放回。
+-- 老库若已有「加列之前」的 blog_post，缺的 pinned_at / scheduled_at 由 SchemaMigrator 在启动时补上。
+CREATE TABLE IF NOT EXISTS post_trash_meta (
+    post_id          INTEGER PRIMARY KEY,
+    deleted_by       INTEGER,
+    deleted_at       TEXT            NOT NULL,
+    view_count       INTEGER         DEFAULT 0,
+    like_count       INTEGER         DEFAULT 0,
+    comment_count    INTEGER         DEFAULT 0,
+    collect_count    INTEGER         DEFAULT 0,
+    share_count      INTEGER         DEFAULT 0,
+    topic_ids        TEXT,
+    tag_ids          TEXT,
+    comment_ids      TEXT,
+    like_ids         TEXT,
+    collect_ids      TEXT
+);
+
+-- 修订历史：每次保存文章前，把「改之前的样子」存一份（每篇文章只保留最近若干条）。
+CREATE TABLE IF NOT EXISTS post_revision (
+    id               INTEGER         PRIMARY KEY AUTOINCREMENT,
+    post_id          INTEGER         NOT NULL,
+    revision_no      INTEGER         NOT NULL,
+    title            TEXT            NOT NULL,
+    content          TEXT            NOT NULL,
+    summary          TEXT,
+    category         TEXT,
+    cover_url        TEXT,
+    topic_ids        TEXT,
+    tag_ids          TEXT,
+    content_hash     TEXT            NOT NULL,
+    char_count       INTEGER         DEFAULT 0,
+    created_by       INTEGER,
+    create_time      TEXT            DEFAULT (datetime('now','localtime')),
+    UNIQUE(post_id, revision_no)
+);

@@ -17,6 +17,9 @@ import com.selfblog.vo.user.UserVO;
  * 用户服务接口
  */
 public interface SysUserService extends IService<SysUser> {
+    // 与 MySQL sys_user 列宽一致，避免不同数据库接受不同长度的图片地址。
+    int AVATAR_MAX_LENGTH = 255;
+    int COVER_IMAGE_MAX_LENGTH = 500;
 
     /**
      * 用户注册
@@ -37,6 +40,9 @@ public interface SysUserService extends IService<SysUser> {
      * @return 登录响应
      */
     UserLoginResponse login(UserLoginRequest request);
+
+    /** 登录页只需要知道是否显示首次设置表单。 */
+    boolean isSetupRequired();
 
     /**
      * 根据ID获取用户信息

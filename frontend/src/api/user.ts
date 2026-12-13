@@ -12,6 +12,10 @@ import type {
 } from '@/types'
 
 export const userApi = {
+  setupRequired(): Promise<ApiResponse<boolean>> {
+    return api.get('/user/setup-required')
+  },
+
   /**
    * 注册
    */
@@ -23,7 +27,7 @@ export const userApi = {
    * 登录
    */
   login(data: LoginRequest): Promise<ApiResponse<LoginResponse>> {
-    return api.post('/user/login', data)
+    return api.post('/user/login', data, { _noRetry: true })
   },
 
   /**

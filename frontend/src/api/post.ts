@@ -14,6 +14,8 @@ import type {
   UpdatePostRequest,
   PostListParams,
   PostSearchParams,
+  PostRevision,
+  RandomPostItem,
   Draft
 } from '@/types'
 
@@ -111,6 +113,13 @@ export const postApi = {
   },
 
   /**
+   * 随机取一篇已发布文章（「随便看看」）。不走缓存：每次点击都该是新的抽取。
+   */
+  getRandomPost(): Promise<ApiResponse<RandomPostItem>> {
+    return api.get('/post/random')
+  },
+
+  /**
    * 获取相关阅读（最多 5 条，按相关度排序；无相关文章时为空数组）
    */
   getRelated(postId: number): Promise<ApiResponse<RelatedPostItem[]>> {
@@ -158,5 +167,64 @@ export const postApi = {
    */
   getSearchSuggestions(keyword: string): Promise<ApiResponse<string[]>> {
     return api.get('/post/search/suggest', { params: { keyword } })
+  },
+
+  // ==================== 定时发布 ====================
+
+  /**
+   * 把文章改为定时发布（作者本人或管理员）。
+   * 已发布的文章会被后端拒绝（400）：线上文章不能「悄悄撤回再定时」。
+   */
+  schedulePost(id: number | string, scheduledAt: string): Promise<ApiResponse> {
+    return api
+      .put<unknown, ApiResponse>(`/post/${id}/schedule`, { scheduledAt })
+      .finally(() => invalidateApiCache('post:'))
+  },
+
+  /**
+   * 立即发布一篇定时中的文章，不再等到预定时间。
+   */
+  publishNow(id: number | string): Promise<ApiResponse> {
+    return api
+      .put<unknown, ApiResponse>(`/post/${id}/publish-now`)
+      .finally(() => invalidateApiCache('post:'))
+  },
+
+  // ==================== 修订历史 ====================
+
+  /**
+   * 文章的修订历史（新的在前；列表不带正文）。
+   */
+  listRevisions(postId: number | string): Promise<ApiResponse<PostRevision[]>> {
+    return api.get(`/post/${postId}/revisions`)
+  },
+
+  /**
+   * 单条修订（带正文，用于预览/对比）。
+   */
+  getRevision(
+    postId: number | string,
+    revisionId: number | string
+  ): Promise<ApiResponse<PostRevision>> {
+    return api.get(`/post/${postId}/revisions/${revisionId}`)
+  },
+
+  /**
+   * 把文章恢复到某一条修订。恢复本身也会被记成一条新修订（可以再恢复回去）。
+   */
+  restoreRevision(
+    postId: number | string,
+    revisionId: number | string
+  ): Promise<ApiResponse<Post>> {
+    return api
+      .put<unknown, ApiResponse<Post>>(`/post/${postId}/revisions/${revisionId}/restore`)
+      .finally(() => invalidateApiCache('post:'))
+  },
+
+  /**
+   * 删除一条修订。
+   */
+  deleteRevision(postId: number | string, revisionId: number | string): Promise<ApiResponse> {
+    return api.delete(`/post/${postId}/revisions/${revisionId}`)
   }
 }

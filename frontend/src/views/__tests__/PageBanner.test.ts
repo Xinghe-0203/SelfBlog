@@ -15,7 +15,7 @@ import type { Post } from '@/types'
 
 vi.mock('@/api/pages', () => ({ pageApi: { getPage: vi.fn() } }))
 vi.mock('@/api/post', () => ({ postApi: { getPostList: vi.fn() } }))
-vi.mock('@/api/tag', () => ({ tagApi: { getTagList: vi.fn() } }))
+vi.mock('@/api/tag', () => ({ tagApi: { getTagsWithCounts: vi.fn() } }))
 enableAutoUnmount(afterEach)
 
 const response = <T>(data: T) => ({ code: 200, message: 'ok', data })
@@ -39,7 +39,7 @@ beforeEach(() => {
   vi.mocked(postApi.getPostList).mockResolvedValue(
     response({ records: [post], total: 1, pages: 1, size: 9, current: 1 })
   )
-  vi.mocked(tagApi.getTagList).mockResolvedValue(response([]))
+  vi.mocked(tagApi.getTagsWithCounts).mockResolvedValue(response([]))
   vi.mocked(pageApi.getPage).mockResolvedValue(response({ id: 'about', config: {} }))
 })
 

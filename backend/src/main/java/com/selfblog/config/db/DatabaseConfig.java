@@ -9,7 +9,6 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.io.ClassPathResource;
-import org.springframework.jdbc.datasource.init.DataSourceInitializer;
 import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
 
 import javax.sql.DataSource;
@@ -24,7 +23,7 @@ import java.util.Properties;
 /**
  * 数据库配置类
  * 根据 DB_TYPE 环境变量动态切换 MySQL 或 SQLite 数据库
- * 仅在 DB_TYPE 环境变量存在时激活（测试环境不设置此变量，使用 Spring 默认 H2 数据源）
+ * 运行配置默认 SQLite，测试配置省略 DB_TYPE 时交给 Spring 的 H2 数据源。
  */
 @Configuration
 @ConditionalOnProperty(name = "DB_TYPE")
@@ -32,7 +31,7 @@ public class DatabaseConfig {
 
     private static final Logger log = LoggerFactory.getLogger(DatabaseConfig.class);
 
-    @Value("${DB_TYPE:sqlite}")
+    @Value("${DB_TYPE}")
     private String dbType;
 
     @Value("${DB_HOST:localhost}")
@@ -49,6 +48,9 @@ public class DatabaseConfig {
 
     @Value("${DB_PASSWORD:}")
     private String dbPassword;
+
+    @Value("${DB_USE_SSL:true}")
+    private boolean useSsl;
 
     @Value("${DB_URL_SQLITE:jdbc:sqlite:campus_blog.db}")
     private String sqliteUrl;
@@ -71,10 +73,23 @@ public class DatabaseConfig {
 
     @Bean
     public DataSource dataSource() {
-        if ("sqlite".equalsIgnoreCase(dbType)) {
-            return createSqliteDataSource();
+        boolean sqlite = "sqlite".equalsIgnoreCase(dbType);
+        if (!sqlite && !"mysql".equalsIgnoreCase(dbType)) {
+            throw new IllegalStateException("DB_TYPE 只支持 sqlite 或 mysql");
         }
-        return createMysqlDataSource();
+        HikariDataSource pool = sqlite ? createSqliteDataSource() : createMysqlDataSource();
+        try {
+            // 建表脚本必须完整成功，否则迁移器可能给缺表的数据库登记已完成的版本。
+            if (sqlite) {
+                initSqliteSchema(pool);
+            }
+            runMigrations(pool);
+            return pool;
+        } catch (RuntimeException e) {
+            // Bean 尚未交给 Spring，初始化失败时由这里释放数据库连接。
+            pool.close();
+            throw e;
+        }
     }
 
     private HikariDataSource createSqliteDataSource() {
@@ -84,12 +99,7 @@ public class DatabaseConfig {
         log.info("   数据库路径: {}", sqliteUrl);
         log.info("========================================");
 
-        HikariDataSource dataSource = buildSqliteDataSource(sqliteUrl, SQLITE_POOL_SIZE, 30000);
-
-        // 初始化 SQLite Schema
-        initSqliteSchema(dataSource);
-
-        return dataSource;
+        return buildSqliteDataSource(sqliteUrl, SQLITE_POOL_SIZE, 30000);
     }
 
     /**
@@ -192,7 +202,6 @@ public class DatabaseConfig {
         log.info("   数据库: {}", dbName);
         log.info("========================================");
 
-        String useSsl = System.getProperty("DB_USE_SSL", "true");
         String url = String.format(
                 "jdbc:mysql://%s:%s/%s?useUnicode=true&characterEncoding=utf-8&serverTimezone=Asia/Shanghai&useSSL=%s&requireSSL=%s",
                 dbHost, dbPort, dbName, useSsl, useSsl
@@ -214,23 +223,19 @@ public class DatabaseConfig {
         return new HikariDataSource(config);
     }
 
-    private void initSqliteSchema(DataSource dataSource) {
+    /**
+     * 给已有数据库补列、补索引（见 {@link SchemaMigrator}）。迁移失败时中止启动。
+     */
+    static void runMigrations(DataSource dataSource) {
         try {
-            ClassPathResource schemaResource = new ClassPathResource("schema-sqlite.sql");
-            if (schemaResource.exists()) {
-                DataSourceInitializer initializer = new DataSourceInitializer();
-                initializer.setDataSource(dataSource);
-                ResourceDatabasePopulator populator = new ResourceDatabasePopulator();
-                populator.addScript(schemaResource);
-                populator.setSeparator(";");
-                initializer.setDatabasePopulator(populator);
-                initializer.afterPropertiesSet();
-                log.info("SQLite Schema 初始化完成");
-            } else {
-                log.warn("未找到 SQLite Schema 文件: schema-sqlite.sql，请手动初始化数据库");
-            }
-        } catch (Exception e) {
-            log.error("SQLite Schema 初始化失败: {}", e.getMessage(), e);
+            SchemaMigrator.migrate(dataSource);
+        } catch (java.sql.SQLException e) {
+            throw new IllegalStateException("数据库迁移失败：无法读取或写入 schema_migration 表", e);
         }
+    }
+
+    private void initSqliteSchema(DataSource dataSource) {
+        new ResourceDatabasePopulator(new ClassPathResource("schema-sqlite.sql")).execute(dataSource);
+        log.info("SQLite Schema 初始化完成");
     }
 }
