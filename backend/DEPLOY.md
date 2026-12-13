@@ -1,6 +1,13 @@
 # 单人博客部署指南
 
-默认安装只需要 **一个可执行 JAR**，无需创建 `.env`。JAR 已内置 Vue 页面、Spring Boot API 和 SPA 路由回退；默认使用 SQLite 文件数据库和 Caffeine 进程内缓存。无需在运行服务器安装 Node.js、npm、MySQL 或 Redis。
+默认安装只需要 **Java 21 和一个可执行 JAR**，无需创建 `.env`。JAR 内含 Vue 页面和 Spring Boot API，默认使用 SQLite；运行服务器不用安装 Node.js、npm、MySQL 或 Redis。
+
+| 场景 | 顺序 |
+| --- | --- |
+| 新建博客 | [构建 JAR](#0-构建和校验)或[启动容器](#8-docker可选二选一) → [设置管理员](#首次设置密码) → [配置 HTTPS](#6-反向代理可选但强烈建议) |
+| 升级已有站点 | [停服并备份数据](#3-数据与备份) → 替换 JAR 或重建容器 → [核对升级](#升级后核对) |
+| 使用 MySQL | [先区分新库和已有库](#4-使用已有-mysql-数据库可选)，不要把全新初始化 SQL 用在旧库 |
+| 确认可公开访问 | 检查健康端点、首页静态资源、站点域名与 [SEO 输出](#7-抓取与-seo-行为) |
 
 ## 0. 构建和校验
 
@@ -12,7 +19,11 @@ cd backend
 jar tf target/selfblog.jar | grep -E '^BOOT-INF/classes/static/(index.html|assets/.+\.(js|css))$'
 ```
 
-Maven 会安装项目锁定的 Node 和 npm，执行 `npm ci` 与 `npm run build`，再将 `frontend/dist` 嵌入 JAR。校验输出应同时包含 `index.html`、JavaScript 和 CSS。跳过 npm 时必须事先从同一份源码构建前端，过期的 `dist` 也会被打包。仅测试后端可使用 `./mvnw test -Dskip.npm=true -Dskip.installnodenpm=true`。
+Maven 会安装锁定版本的 Node 和 npm，执行 `npm ci` 与 `npm run build`，再将 `frontend/dist` 嵌入 JAR。打包前会检查入口 HTML、它引用的本地脚本、样式表和预加载模块，要求文件非空且与待打包目录一致。缺文件时应重新完整构建，不要只拷贝一个 `index.html`。
+
+- **仅跑后端测试**：`./mvnw test -Dskip.npm=true -Dskip.installnodenpm=true`，不需要前端产物。
+- **已单独构建前端**：`./mvnw package -DskipTests -Dskip.frontend=true` 跳过 Node 安装与 npm 步骤，仍会拷贝并检查已有 `dist`。校验无法证明产物来自当前源码，必须从相同版本构建。切换分支后优先完整构建。
+- **只有后端的调试包**：仅在明确不需要页面时另加 `-Dallow.missing.frontend=true`。此选项关闭校验，不会清理旧资源，不用于部署。
 
 ### 历史制品
 
@@ -58,7 +69,7 @@ SPRING_PROFILES_ACTIVE=prod
 SITE_BASE_URL=https://blog.example.com
 ```
 
-`SITE_BASE_URL` 只接受一个 HTTP 或 HTTPS 来源，不带路径和末尾斜杠。默认 SQLite 文件位于启动目录，固定数据目录时可设 `DB_URL_SQLITE=jdbc:sqlite:/opt/selfblog/data/campus_blog.db`。访问令牌和刷新令牌默认为 1 天和 7 天。更多选项见[环境变量表](README.md#environment-variables)。
+`SITE_BASE_URL` 只接受一个 HTTP 或 HTTPS 来源，不带路径和末尾斜杠。默认 SQLite 文件位于启动目录，固定数据目录时可设 `DB_URL_SQLITE=jdbc:sqlite:/opt/selfblog/data/campus_blog.db`。访问令牌和刷新令牌默认为 1 天和 7 天。更多选项见[环境变量表](README.md#数据库与配置)。
 
 ## 2. 运行
 
@@ -89,7 +100,7 @@ java -jar selfblog.jar
 
 两个 Compose 文件已指定 `prod`。单 JAR 启动会将 `.env` 中非空的 `SPRING_PROFILES_ACTIVE` 映射为 `spring.profiles.active`，可在 `logs/application.log` 确认激活的环境。生产配置关闭 API 文档，并将 Actuator Web 端点限制在 `health` 和 `info`。本地调试可在默认环境下设置 `SWAGGER_ENABLED=true`。
 
-端口与健康检查的契约：应用监听 `SERVER_PORT`（默认 8825），镜像与 compose 的健康检查读取同一个变量，因此用 `-e SERVER_PORT=xxxx` 覆盖端口时探针会跟随，不会出现「应用监听 8888、探针打 8825」导致容器被判不健康而反复重启。
+应用监听 `SERVER_PORT`（默认 8825）。两个 Compose 方案沿用镜像健康检查，直接访问容器回环地址，不经过 HTTP 代理。修改容器监听端口时，探针会跟随该变量，但端口映射的容器端也要对应修改。只改宿主机端口则只需改映射左侧。
 
 ### 登录会话升级注意
 
@@ -104,7 +115,14 @@ java -jar selfblog.jar
 - SQLite 默认文件：运行目录下的 `campus_blog.db`（保持与旧版默认路径一致）。部署时把既有数据库文件放在运行目录，或在 `.env` 中将 `DB_URL_SQLITE` 指向其实际位置。新表自动创建，随后按版本补列和索引。建表失败时启动中止，先检查日志中第一条失败的 SQL 和数据库权限，排障前备份原库。
 - 上传图片：`uploads/`；相册图片：`gallery-media/`。目录在文件上传时创建。
 - 部署时持久化 SQLite 数据库、`data/.selfblog/` 及两个媒体目录。备份 SQLite 前建议停服；也可使用 SQLite `.backup` 命令，以包含 WAL 中尚未 checkpoint 的数据。
-- 更新 JAR 不会自动迁移已有 SQLite 文件中的文章数据。
+- 更新 JAR 时继续从原工作目录启动，不要用新建的空 SQLite 文件覆盖现有库。程序可能执行版本化结构迁移，先做可恢复备份。使用容器时保留原卷，不要执行 `docker compose down -v`。
+
+### 升级后核对
+
+1. 直连应用取得 `/actuator/health` 的 `UP`，再检查公网首页、静态资源和一篇已发布文章。
+2. 重新登录后台，看旧草稿、留言和媒体是否仍在；抽查 `/feed.xml` 的域名。若升级前管理员登录有效，不应重新进入首次设置流程。
+3. 升级默认不改已有界面。若想启用液态玻璃，按[外观与首页](../docs/appearance.md)先预览、再保存。发布前不要顺手改生产数据。
+4. 如果发现不兼容，先停服，再按备份恢复完整数据与旧版本；不要仅替换旧 JAR 便假定结构已回滚。
 
 ## 4. 使用已有 MySQL 数据库（可选）
 
@@ -218,36 +236,44 @@ server {
 
 反代需要**原样转发所有路径**到一个 JAR：页面 HTML、`/assets/**`、`/api/**`、`/uploads/**`、`/feed.xml`、`/sitemap*.xml`、`/robots.txt`。不要把 `/uploads` 改写成 `/api/uploads`，也不要让静态服务器自己回退 SPA。
 
-## 7. 抓取与 SEO 行为（本批新增）
+## 7. 抓取与 SEO 行为
 
 - 首次响应即为可阅读 HTML：文章、关于、自建内容页正文无需 JavaScript；Vue 挂载后替换该区域，交互不变。
 - 登录后台、账户类历史路径与搜索页返回 `noindex,follow`；不存在的地址返回真正的 404，`/index.html` 308 到 `/`。
-- `/sitemap.xml` 是 sitemap index，分片覆盖**全部**已发布文章、标签与自建页（每片 1000 条）；订阅源仍保留最近 100 篇的常规上限。
+- `/sitemap.xml` 是 sitemap index，按已发布的索引设置列出文章、标签与自建页；文章和标签每片最多 1000 条。详情模板设为不收录时，对应分片不再列出，不影响正常阅读。订阅源按发布时间倒序保留最近 100 篇。
 - 公开 HTML 只读取已发布内容，不增加阅读量；管理员登录也不会让草稿出现在 HTML 或站点地图里。
 - 这些改动建立“可被抓取”的技术条件，**不代表搜索引擎已经收录**，也不承诺排名。建议上线后自行在搜索平台提交 `https://<正式域名>/sitemap.xml`。
 
 ## 8. Docker（可选，二选一）
 
-构建上下文是**仓库根目录**，镜像内含 Maven+JDK21 构建阶段与 JRE 运行阶段；运行容器为非 root，健康检查用镜像内真实安装的 `curl`。
+以下命令从**仓库根目录**执行。两套方案都使用非 root 运行镜像，启用 `prod`，默认只在宿主机 `127.0.0.1:8825` 提供应用服务。二选一，不要同时启动。
 
-MySQL 方案（保留既有卷名，不会清空数据）：
+### SQLite（默认）
 
-```bash
-docker compose -f backend/docker-compose.yml up -d --build
-```
-
-SQLite 方案（数据库与 WAL/SHM 持久化在 `sqlite_data:/app/data`）：
+不需要 `.env`。使用支持 `env_file.required` 的 Docker Compose（已用 2.26.1 验证配置语法）。数据库及 WAL/SHM、签名密钥都位于 `sqlite_data:/app/data`。
 
 ```bash
-docker compose -f backend/docker-compose.sqlite.yml up -d --build
+docker compose -f backend/docker-compose.sqlite.yml config -q
+docker compose -f backend/docker-compose.sqlite.yml up -d --build --wait
 ```
 
-- SQLite 方案无需 `.env`，使用支持 `env_file.required` 的 Docker Compose。MySQL 方案仍需提供数据库连接信息。
-- 首次设置时在宿主机执行 `docker exec selfblog-app cat /app/data/.selfblog/setup-code.txt`。签名密钥位于 `/app/data/.selfblog/jwt.key`，SQLite 方案保存在 `sqlite_data` 卷中，MySQL 方案保存在 `app_data` 卷中。
-- `backend/schema-fresh-install.sql`（原名 `schema.sql`）的初始化只在**空** MySQL 数据目录首次启动时执行，且脚本内部固定使用 `campus_blog` 库名；自定义库名需要自行调整 SQL。已有数据库改用 `migration-selfblog.sql`。
-- 启动会执行已登记的列和索引迁移。已有 MySQL 库新增表仍需手动运行 `migration-selfblog.sql`。持久化卷 `mysql_data`/`sqlite_data`、`app_data`、`app_uploads`、`app_gallery_media` 必须保留。**不要执行 `docker compose down -v`**，那会删除全部数据卷。
-- 旧版镜像的 `entrypoint.sh` 与无用的 `backend/.dockerignore` 已删除（新镜像直接 `java -jar`，构建上下文本来就是仓库根目录）；环境校验仍由应用启动时执行。
-- 本机没有可用 Docker 守护进程，容器镜像的构建与运行未在本地执行；已改由 `.github/workflows/ci.yml` 的 `docker` 任务在 GitHub Actions 上真实构建镜像、起容器、等健康检查并抓取服务端渲染首页。
+### MySQL 8
+
+新建站点时从 `backend/.env.example` 复制一份 `backend/.env`，不要覆盖已有文件。至少配置非空的 `DB_PASSWORD`（至少 8 位）和非 root 的 `DB_USERNAME`。保留 `DB_NAME=campus_blog`；全新安装脚本中固定了该库名。MySQL 容器只接收初始化所需的四个变量，不导入应用全套配置。沿用旧配置，首次创建时 root 和应用账号共用初始密码；已有卷不会因修改环境变量而重置数据库密码。
+
+```bash
+docker compose -f backend/docker-compose.yml config -q
+docker compose -f backend/docker-compose.yml up -d --build --wait
+```
+
+应用等待 MySQL 通过 TCP 用应用账号读取目标库的 `blog_post` 表后才会启动。如果数据库一直不健康，请核对库名、现有账号、授权与建表日志，不要删除卷来重试。`schema-fresh-install.sql` 只在**空的** MySQL 数据目录首次启动时执行；已有库按第 4 节迁移。
+
+### 首次设置和升级
+
+- 新站启动成功后，可用 `docker exec selfblog-app cat /app/data/.selfblog/setup-code.txt` 取设置码。已预设密码或已完成初始化的站点不需要此文件。
+- 两套方案都保留 `app_uploads` 和 `app_gallery_media`。SQLite 保留 `sqlite_data`；MySQL 保留 `mysql_data` 与含密钥的 `app_data`。升级前备份这些卷和原有配置，保持 Compose 项目名不变。**不要执行 `docker compose down -v`**，这会删除数据卷。
+- 直接 `docker run` 不会继承 Compose 配置。新站请显式设置 `-e SPRING_PROFILES_ACTIVE=prod -e DB_URL_SQLITE=jdbc:sqlite:/app/data/campus_blog.db`，并持久化 `/app/data`、`/app/uploads`、`/app/gallery-media`。旧版直接运行镜像且未指定数据库路径时，SQLite 默认在 **`/app/campus_blog.db`**；升级前先停服并备份数据库（含 WAL/SHM）、密钥和媒体，迁移完成前不要只改路径，否则会打开一个新库。
+- `config -q` 仅验证配置，不代表镜像构建或启动成功。启动后检查 `http://127.0.0.1:8825/actuator/health`、首页和静态资源，确认升级后原有文章仍在。
 
 ## 9. Vercel 统一入口（可选）
 
@@ -272,4 +298,4 @@ Vercel 只作为**反向代理**指向已部署的 JAR，不再单独构建另�
 - 内置页面恢复默认只改草稿，需保存并发布才改变线上。下线/删除内容页不会删除文章或相册。
 - 预览使用同源空srcdoc和真实视口，不需要放宽 `X-Frame-Options: DENY`，也不需要对公网开放草稿接口。
 
-单JAR浏览器联调已验证页面管理与公开内容页，详情见[验证记录](../docs/reviews/2026-10-16-page-management-verification.md)及[使用说明](../docs/page-management.md)。本批未修复旧Docker/Vercel配置，也未完成初始HTML正文SEO；不要把本地通过等同于真实公网收录。
+单JAR浏览器联调已验证页面管理与公开内容页，详情见[验证记录](../docs/reviews/2026-10-16-page-management-verification.md)及[使用说明](../docs/page-management.md)。该记录只反映当时的本地验证，不代表真实公网收录。
