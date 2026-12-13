@@ -1,5 +1,6 @@
 package com.selfblog.service.impl;
 
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.selfblog.common.exception.BusinessException;
 import com.selfblog.dto.post.PostCreateRequest;
 import com.selfblog.entity.BlogPost;
@@ -20,6 +21,9 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -56,6 +60,8 @@ class BlogPostServiceImplTest {
         validPostRequest.setTitle("Test Title");
         validPostRequest.setContent("Test Content");
         validPostRequest.setCategory("Test Category");
+
+        when(blogPostMapper.update(isNull(), any())).thenReturn(1);
 
         // Stub insert to simulate ID generation
         when(blogPostMapper.insert(any(BlogPost.class))).thenAnswer(invocation -> {
@@ -197,7 +203,7 @@ class BlogPostServiceImplTest {
         existingPost.setContent("Original Content");
         existingPost.setStatus(1);
 
-        when(blogPostMapper.selectById(testPostId)).thenReturn(existingPost);
+        when(blogPostMapper.selectForMutation(testPostId, 0)).thenReturn(existingPost);
 
         // When & Then
         assertDoesNotThrow(() ->
@@ -218,7 +224,7 @@ class BlogPostServiceImplTest {
         existingPost.setTitle("旧标题");
         existingPost.setContent("旧正文");
         existingPost.setStatus(1);
-        when(blogPostMapper.selectById(testPostId)).thenReturn(existingPost);
+        when(blogPostMapper.selectForMutation(testPostId, 0)).thenReturn(existingPost);
         when(postRevisionService.saveRevisionIfChanged(any(), anyList(), any(String.class), any()))
                 .thenThrow(new IllegalStateException("模拟：post_revision 表不存在"));
 
@@ -226,9 +232,29 @@ class BlogPostServiceImplTest {
         assertDoesNotThrow(() -> blogPostService.updatePost(validPostRequest, testUserId, false));
 
         // Then：正文照常写进去了
-        org.mockito.ArgumentCaptor<BlogPost> captor = org.mockito.ArgumentCaptor.forClass(BlogPost.class);
-        org.mockito.Mockito.verify(blogPostMapper).updateById(captor.capture());
-        assertEquals("新正文", captor.getValue().getContent());
+        verify(blogPostMapper).update(isNull(), argThat(wrapper ->
+                wrapper instanceof LambdaUpdateWrapper<?> edit && edit.getParamNameValuePairs().containsValue("新正文")));
+    }
+
+    @Test
+    @DisplayName("编辑定时稿时状态已改变：不覆盖发布时间、置顶与交互计数，返回 409")
+    void staleEditConflictsInsteadOfWritingBackOldState() {
+        validPostRequest.setId(testPostId);
+        BlogPost initial = new BlogPost();
+        initial.setId(testPostId);
+        initial.setUserId(testUserId);
+        initial.setStatus(3);
+        initial.setViewCount(10L);
+        initial.setPinnedAt(java.time.LocalDateTime.now());
+        when(blogPostMapper.selectForMutation(testPostId, 0)).thenReturn(initial);
+        when(blogPostMapper.update(isNull(), any())).thenReturn(0);
+
+        BusinessException error = assertThrows(BusinessException.class,
+                () -> blogPostService.updatePost(validPostRequest, testUserId, false));
+        assertEquals(409, error.getCode());
+        verify(blogPostMapper).update(isNull(), argThat(wrapper ->
+                wrapper instanceof LambdaUpdateWrapper<?> edit && edit.getSqlSegment().contains("status")
+                        && !edit.getSqlSet().matches(".*(status|scheduled_at|pinned_at|_count|create_time).*")));
     }
 
     @Test
@@ -239,7 +265,7 @@ class BlogPostServiceImplTest {
         validPostRequest.setTitle("Updated Title");
         validPostRequest.setContent("Updated Content");
 
-        when(blogPostMapper.selectById(999L)).thenReturn(null);
+        when(blogPostMapper.selectForMutation(999L, 0)).thenReturn(null);
 
         // When & Then
         BusinessException exception = assertThrows(BusinessException.class, () ->
@@ -261,7 +287,7 @@ class BlogPostServiceImplTest {
         existingPost.setTitle("Original Title");
         existingPost.setContent("Original Content");
 
-        when(blogPostMapper.selectById(testPostId)).thenReturn(existingPost);
+        when(blogPostMapper.selectForMutation(testPostId, 0)).thenReturn(existingPost);
 
         // When & Then
         BusinessException exception = assertThrows(BusinessException.class, () ->
@@ -284,7 +310,7 @@ class BlogPostServiceImplTest {
         existingPost.setContent("Original Content");
         existingPost.setStatus(1);
 
-        when(blogPostMapper.selectById(testPostId)).thenReturn(existingPost);
+        when(blogPostMapper.selectForMutation(testPostId, 0)).thenReturn(existingPost);
 
         // When & Then
         assertDoesNotThrow(() ->
@@ -315,7 +341,7 @@ class BlogPostServiceImplTest {
         existingPost.setTitle("Test Post");
         existingPost.setStatus(1);
 
-        when(blogPostMapper.selectById(testPostId)).thenReturn(existingPost);
+        when(blogPostMapper.selectForMutation(testPostId, 0)).thenReturn(existingPost);
 
         // When & Then
         assertDoesNotThrow(() ->
@@ -326,7 +352,7 @@ class BlogPostServiceImplTest {
     @DisplayName("deletePost_PostNotFound_ThrowsException")
     void deletePost_PostNotFound_ThrowsException() {
         // Given
-        when(blogPostMapper.selectById(999L)).thenReturn(null);
+        when(blogPostMapper.selectForMutation(999L, 0)).thenReturn(null);
 
         // When & Then
         BusinessException exception = assertThrows(BusinessException.class, () ->
@@ -343,7 +369,7 @@ class BlogPostServiceImplTest {
         existingPost.setUserId(999L); // Different user
         existingPost.setTitle("Test Post");
 
-        when(blogPostMapper.selectById(testPostId)).thenReturn(existingPost);
+        when(blogPostMapper.selectForMutation(testPostId, 0)).thenReturn(existingPost);
 
         // When & Then
         BusinessException exception = assertThrows(BusinessException.class, () ->
@@ -361,7 +387,7 @@ class BlogPostServiceImplTest {
         existingPost.setTitle("Test Post");
         existingPost.setStatus(1);
 
-        when(blogPostMapper.selectById(testPostId)).thenReturn(existingPost);
+        when(blogPostMapper.selectForMutation(testPostId, 0)).thenReturn(existingPost);
 
         // When & Then
         assertDoesNotThrow(() ->
@@ -378,7 +404,7 @@ class BlogPostServiceImplTest {
         existingPost.setTitle("Test Post");
         existingPost.setIsDeleted(1);
 
-        when(blogPostMapper.selectById(testPostId)).thenReturn(existingPost);
+        when(blogPostMapper.selectForMutation(testPostId, 0)).thenReturn(existingPost);
 
         // When & Then
         BusinessException exception = assertThrows(BusinessException.class, () ->

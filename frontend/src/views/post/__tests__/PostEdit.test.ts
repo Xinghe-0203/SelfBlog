@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { createPinia, setActivePinia } from 'pinia'
-import PostEdit from '../PostEdit.vue'
+import PostEdit from '../PostEditRoute.vue'
 import { postApi } from '@/api/post'
 import { tagApi } from '@/api/tag'
 import { mediaApi } from '@/api/media'
@@ -163,6 +163,121 @@ async function fillPost(
 }
 
 describe('author editor smoke coverage', () => {
+  it('guards a same-route post switch and resets the editor and undo stack only after acceptance', async () => {
+    vi.mocked(seoApi.getDetail).mockRejectedValue({ response: { status: 404 } })
+    const { wrapper, router } = await setup('/admin/edit/9')
+    await wrapper.get('.content-input').setValue('第九篇未保存')
+    await router.push('/admin/edit/10')
+    expect(router.currentRoute.value.path).toBe('/admin/edit/9')
+    expect(window.confirm).toHaveBeenCalledTimes(1)
+    expect(postApi.getPostById).toHaveBeenCalledTimes(1)
+    vi.mocked(window.confirm).mockReturnValueOnce(true)
+    vi.mocked(postApi.getPostById).mockResolvedValueOnce(
+      response({ id: 10, title: '第十篇', content: '另一篇文章' } as Awaited<
+        ReturnType<typeof postApi.getPostById>
+      >['data'])
+    )
+    await router.push('/admin/edit/10')
+    await flushPromises()
+    expect(postApi.getPostById).toHaveBeenLastCalledWith('10')
+    const body = wrapper.get<HTMLTextAreaElement>('.content-input')
+    await body.trigger('keydown', { key: 'z', ctrlKey: true })
+    expect(body.element.value).toBe('另一篇文章')
+    await wrapper.get('.header-actions .btn-ghost').trigger('click')
+    await flushPromises()
+    expect(postApi.saveDraft).toHaveBeenCalledWith(
+      expect.objectContaining({ postId: 10, title: '第十篇', content: '另一篇文章' })
+    )
+  })
+
+  it('ignores a late draft response after switching draft query and keeps exactly one auto-save interval', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    let resolveFirst!: (value: Awaited<ReturnType<typeof postApi.getDraft>>) => void
+    vi.mocked(postApi.getDraft)
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          resolveFirst = resolve
+        })
+      )
+      .mockResolvedValueOnce(
+        response({ id: 2, title: '第二份', content: '新版', createdAt: '', updatedAt: '' })
+      )
+    const { wrapper, router } = await setup('/admin/write?draft=1')
+    await router.push('/admin/write?draft=2')
+    await flushPromises()
+    await wrapper.get('.content-input').setValue('第二份修改')
+    resolveFirst(
+      response({ id: 1, title: '第一份', content: '旧版', createdAt: '', updatedAt: '' })
+    )
+    await flushPromises()
+    expect(wrapper.get<HTMLTextAreaElement>('.content-input').element.value).toBe('第二份修改')
+    expect(vi.getTimerCount()).toBe(1)
+    await vi.advanceTimersByTimeAsync(30000)
+    expect(postApi.saveDraft).toHaveBeenCalledTimes(1)
+    expect(postApi.saveDraft).toHaveBeenCalledWith(
+      expect.objectContaining({ draftId: 2, title: '第二份', content: '第二份修改' })
+    )
+    await router.push('/admin/write?draft=2#body')
+    expect(postApi.getDraft).toHaveBeenCalledTimes(2)
+  })
+
+  it('does not mark changes made during scheduling as saved or bypass the leave guard', async () => {
+    let finish!: (value: Awaited<ReturnType<typeof postApi.createPost>>) => void
+    vi.mocked(postApi.createPost).mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve
+      })
+    )
+    const { wrapper, router } = await setup()
+    await fillPost(wrapper)
+    await wrapper.get('[data-action="schedule-input"]').setValue('2099-01-01T09:00')
+    await wrapper.get('[data-action="schedule"]').trigger('click')
+    await wrapper.get('.modal-footer .btn-primary').trigger('click')
+    await flushPromises()
+    await wrapper.get('.summary-input').setValue('定时请求期间的新摘要')
+    finish(response({ id: 9 } as Awaited<ReturnType<typeof postApi.createPost>>['data']))
+    await flushPromises()
+    expect(wrapper.get('.save-status').text()).toBe('有新改动未保存')
+    await router.push('/')
+    expect(window.confirm).toHaveBeenCalledTimes(1)
+    expect(router.currentRoute.value.path).toBe('/admin/write')
+    await wrapper.get('.header-actions .btn-ghost').trigger('click')
+    await flushPromises()
+    expect(postApi.saveDraft).toHaveBeenCalledWith(
+      expect.objectContaining({ postId: 9, summary: '定时请求期间的新摘要' })
+    )
+    await wrapper.get('.summary-input').setValue('保存后再次修改')
+    expect(wrapper.get('.save-status').text()).toBe('有新改动未保存')
+  })
+
+  it('restores the selection and scroll position after preview and keeps fast undo/redo lossless', async () => {
+    const { wrapper } = await setup()
+    const ta = await selectContent(wrapper, '前后两句', 1, 3)
+    ta.setSelectionRange(1, 3, 'backward')
+    ta.scrollTop = 120
+    const preview = wrapper.get('.header-actions .btn-secondary')
+    await preview.trigger('click')
+    await preview.trigger('click')
+    await flushPromises()
+    const input = wrapper.get<HTMLTextAreaElement>('.content-input')
+    expect([
+      input.element.selectionStart,
+      input.element.selectionEnd,
+      input.element.selectionDirection,
+      input.element.scrollTop
+    ]).toEqual([1, 3, 'backward', 120])
+    await wrapper.get('button[title*="Ctrl+B"]').trigger('click')
+    expect(input.element.value).toBe('前**后两**句')
+    await input.trigger('keydown', { key: 'z', ctrlKey: true })
+    expect(input.element.value).toBe('前后两句')
+    await input.trigger('keydown', { key: 'y', ctrlKey: true })
+    expect(input.element.value).toBe('前**后两**句')
+    await input.trigger('keydown', { key: 'z', ctrlKey: true })
+    await input.setValue('新的输入')
+    await input.trigger('keydown', { key: 'y', ctrlKey: true })
+    expect(input.element.value).toBe('新的输入')
+  })
+
   it('restores a draft article identity instead of publishing a duplicate after reopening', async () => {
     vi.mocked(postApi.getDraft).mockResolvedValue(
       response({
@@ -183,6 +298,36 @@ describe('author editor smoke coverage', () => {
     expect(postApi.updatePost).toHaveBeenCalledWith(
       9,
       expect.objectContaining({ title: '已发布后的继续修改' })
+    )
+  })
+
+  it('restores draft tag IDs in order and never submits fallback labels as new tags', async () => {
+    vi.mocked(tagApi.getTagList).mockResolvedValue(response([{ id: 5, name: '工程' }]))
+    vi.mocked(postApi.getDraft).mockResolvedValue(
+      response({
+        id: 7,
+        draftId: 7,
+        title: '草稿',
+        content: '正文',
+        category: 'tech',
+        tagIds: [8, 5],
+        createdAt: '',
+        updatedAt: ''
+      })
+    )
+    const { wrapper } = await setup('/admin/write?draft=7')
+    expect(wrapper.findAll('.tag-badge').map((badge) => badge.text())).toEqual(['标签 #8', '工程'])
+    await wrapper.get('.header-actions .btn-ghost').trigger('click')
+    await flushPromises()
+    expect(postApi.saveDraft).toHaveBeenCalledWith(
+      expect.objectContaining({ draftId: 7, tagIds: [8, 5], tagNames: ['工程'] })
+    )
+    await wrapper.get('.remove-tag').trigger('click')
+    await wrapper.get('.header-actions .btn-primary').trigger('click')
+    await wrapper.get('.modal-footer .btn-primary').trigger('click')
+    await flushPromises()
+    expect(postApi.createPost).toHaveBeenCalledWith(
+      expect.objectContaining({ tagIds: [5], tagNames: ['工程'] })
     )
   })
 

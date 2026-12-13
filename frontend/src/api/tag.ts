@@ -42,7 +42,7 @@ export const tagApi = {
   createTag(data: CreateTagRequest): Promise<ApiResponse<Tag>> {
     return api
       .post<unknown, ApiResponse<Tag>>('/tag', data)
-      .finally(() => invalidateApiCache('tag:'))
+      .finally(() => invalidateApiCache('tag:', 'post:list'))
   },
 
   /**
@@ -51,7 +51,7 @@ export const tagApi = {
   updateTag(tagId: number | string, data: UpdateTagRequest): Promise<ApiResponse<Tag>> {
     return api
       .put<unknown, ApiResponse<Tag>>(`/admin/tag/${tagId}`, data)
-      .finally(() => invalidateApiCache('tag:'))
+      .finally(() => invalidateApiCache('tag:', 'post:list'))
   },
 
   /**
@@ -60,7 +60,7 @@ export const tagApi = {
   deleteTag(tagId: number | string): Promise<ApiResponse> {
     return api
       .delete<unknown, ApiResponse>(`/tag/${tagId}`)
-      .finally(() => invalidateApiCache('tag:'))
+      .finally(() => invalidateApiCache('tag:', 'post:list'))
   },
 
   /**

@@ -73,7 +73,7 @@ class AiWritingServiceTest {
         jdbc.update("DELETE FROM blog_post WHERE id IN (?, ?, ?)", LINK_POST_A, LINK_POST_B, LINK_POST_C);
         jdbc.update("INSERT INTO blog_post (id, user_id, title, summary, content, category, cover_url, status, "
                         + "create_time, update_time, is_deleted) VALUES (?, 1, ?, ?, ?, ?, ?, 1, "
-                        + "TIMESTAMP '2026-10-15 10:00:00', TIMESTAMP '2026-10-15 10:00:00', 0)",
+                        + "'2026-10-15 10:00:00', '2026-10-15 10:00:00', 0)",
                 POST_ID, "Spring Boot 事务传播行为详解", "旧摘要",
                 "REQUIRED 是默认行为，REQUIRES_NEW 会挂起外层事务。", "后端", "/uploads/cover.jpg");
     }
@@ -120,7 +120,7 @@ class AiWritingServiceTest {
                                    String updateTimestamp) {
         jdbc.update("INSERT INTO blog_post (id, user_id, title, summary, content, category, cover_url, status, "
                         + "create_time, update_time, is_deleted) VALUES (?, 1, ?, ?, ?, '后端', '/uploads/cover.jpg', 1, "
-                        + "TIMESTAMP '2026-10-15 10:00:00', TIMESTAMP '" + updateTimestamp + "', 0)",
+                        + "'2026-10-15 10:00:00', '" + updateTimestamp + "', 0)",
                 id, title, summary, content);
     }
 

@@ -30,7 +30,15 @@ public final class DotenvConfig {
      * 在 SpringApplication.run() 之前调用
      */
     public static void load() {
-        Path envPath = findEnvFile();
+        load(System.getProperties());
+    }
+
+    static void load(Properties system) {
+        // 隔离测试在查找文件之前显式退出：既不读取工作目录，也不回退到用户主目录。
+        if (Boolean.parseBoolean(system.getProperty("selfblog.test.skip-dotenv"))) {
+            return;
+        }
+        Path envPath = findEnvFile(system);
         if (envPath == null) {
             log.debug("[Dotenv] 使用系统环境变量或默认值");
             return;
@@ -46,7 +54,7 @@ public final class DotenvConfig {
                 properties.load(reader);
             }
 
-            apply(properties, System.getProperties());
+            apply(properties, system);
         } catch (IOException e) {
             log.error("[Dotenv] 加载 .env 文件失败: {}", e.getMessage());
         }
@@ -56,10 +64,10 @@ public final class DotenvConfig {
      * 查找 .env 文件
      * 搜索顺序：当前工作目录 -> 用户主目录
      */
-    private static Path findEnvFile() {
+    private static Path findEnvFile(Properties system) {
         String[] searchPaths = {
-            System.getProperty("user.dir"),
-            System.getProperty("user.home")
+            system.getProperty("user.dir"),
+            system.getProperty("user.home")
         };
 
         for (String dir : searchPaths) {

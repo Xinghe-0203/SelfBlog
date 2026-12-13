@@ -19,7 +19,6 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -75,11 +74,11 @@ public class GuestCommentServiceImpl implements GuestCommentService {
         int size = normalizeSize(pageSize);
         Page<GuestComment> queryPage = new Page<>(current, size);
         // 只对「顶层留言」分页：回复跟着父留言走，任何一页都能看到完整的对话。
-        // 若把回复也混进分页序列，一条回复可能落在父留言的下一页上，读者看到的是一句没头没尾的话。
+        // 同一秒可能有多条留言，用唯一 ID 打破时间并列，避免同一批记录跨页重复或遗漏。
         LambdaQueryWrapper<GuestComment> wrapper = new LambdaQueryWrapper<>();
         wrapper.eq(GuestComment::getPostId, postId).eq(GuestComment::getStatus, 1)
                 .isNull(GuestComment::getParentId)
-                .orderByDesc(GuestComment::getCreateTime);
+                .orderByDesc(GuestComment::getCreateTime, GuestComment::getId);
         IPage<GuestComment> result = commentMapper.selectPage(queryPage, wrapper);
 
         List<Long> parentIds = result.getRecords().stream().map(GuestComment::getId).toList();
@@ -89,7 +88,7 @@ public class GuestCommentServiceImpl implements GuestCommentService {
                             .eq(GuestComment::getPostId, postId)
                             .eq(GuestComment::getStatus, 1)
                             .in(GuestComment::getParentId, parentIds)
-                            .orderByAsc(GuestComment::getCreateTime))
+                            .orderByAsc(GuestComment::getCreateTime, GuestComment::getId))
                     .forEach(reply -> repliesByParent
                             .computeIfAbsent(reply.getParentId(), key -> new ArrayList<>())
                             .add(reply));
@@ -115,7 +114,7 @@ public class GuestCommentServiceImpl implements GuestCommentService {
     @Override
     @Transactional(rollbackFor = Exception.class)
     public Long replyToComment(Long parentId, String content) {
-        GuestComment parent = commentMapper.selectById(parentId);
+        GuestComment parent = commentMapper.selectForThreadChange(parentId);
         if (parent == null) {
             throw new BusinessException(404, "评论不存在");
         }
@@ -188,7 +187,7 @@ public class GuestCommentServiceImpl implements GuestCommentService {
         Page<GuestComment> queryPage = new Page<>(current, size);
         LambdaQueryWrapper<GuestComment> wrapper = new LambdaQueryWrapper<>();
         if (status != null) wrapper.eq(GuestComment::getStatus, status);
-        wrapper.orderByDesc(GuestComment::getCreateTime);
+        wrapper.orderByDesc(GuestComment::getCreateTime, GuestComment::getId);
         IPage<GuestComment> result = commentMapper.selectPage(queryPage, wrapper);
         List<Long> postIds = result.getRecords().stream().map(GuestComment::getPostId).distinct().toList();
         var posts = postIds.isEmpty() ? List.<BlogPost>of() : postMapper.selectBatchIds(postIds);
@@ -220,6 +219,11 @@ public class GuestCommentServiceImpl implements GuestCommentService {
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void delete(Long id) {
+        if (commentMapper.selectForThreadChange(id) == null) throw new BusinessException(404, "评论不存在");
+        // 后台只确认删除单条，不能连带删除站长回复，也不能留下找不到父留言的回复。
+        if (commentMapper.exists(new LambdaQueryWrapper<GuestComment>().eq(GuestComment::getParentId, id))) {
+            throw new BusinessException(409, "留言 #" + id + " 仍有回复，请先删除回复，或改为隐藏留言");
+        }
         if (commentMapper.deleteById(id) == 0) throw new BusinessException(404, "评论不存在");
     }
 
@@ -277,10 +281,7 @@ public class GuestCommentServiceImpl implements GuestCommentService {
         if (elapsedMillis < MIN_ELAPSED_SECONDS * 1000L) {
             throw new BusinessException(400, "提交太快了，请确认是本人操作后再试");
         }
-        long duplicates = commentMapper.selectCount(new LambdaQueryWrapper<GuestComment>()
-                .eq(GuestComment::getVisitorHash, visitorHash)
-                .eq(GuestComment::getContent, content)
-                .ge(GuestComment::getCreateTime, LocalDateTime.now().minusMinutes(DUPLICATE_WINDOW_MINUTES)));
+        long duplicates = commentMapper.countRecentDuplicates(visitorHash, content, DUPLICATE_WINDOW_MINUTES);
         if (duplicates > 0) {
             throw new BusinessException(400, "不要重复提交相同内容");
         }

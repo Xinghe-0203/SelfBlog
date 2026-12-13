@@ -10,7 +10,8 @@ test('Docker builds the exact JAR with Maven and both repository projects', asyn
   const dockerfile = await read('backend/Dockerfile')
   assert.match(dockerfile, /FROM maven:.*temurin-21 AS build/)
   assert.match(dockerfile, /COPY backend\/pom\.xml/)
-  assert.match(dockerfile, /COPY backend\/src/)
+  assert.match(dockerfile, /COPY backend\/src\/main backend\/src\/main/)
+  assert.match(dockerfile, /COPY backend\/src\/build backend\/src\/build/)
   assert.match(dockerfile, /COPY frontend\//)
   assert.match(dockerfile, /COPY --from=build \/build\/backend\/target\/selfblog\.jar/)
   assert.doesNotMatch(dockerfile, /COPY .*\.env/)
@@ -33,6 +34,19 @@ test('runtime is nonroot, owns media/data directories and contains its healthche
   assert.match(dockerfile, /ENTRYPOINT \["java", "-jar", "\/app\/selfblog\.jar"\]/)
 })
 
+test('both Compose apps inherit the port-aware, proxy-free image probe in production', async () => {
+  const dockerfile = await read('backend/Dockerfile')
+  assert.match(dockerfile, /CMD curl -fsS --noproxy '\*' --max-time 4/)
+  assert.ok(dockerfile.includes('http://127.0.0.1:${SERVER_PORT:-8825}/actuator/health'))
+  for (const name of ['docker-compose.yml', 'docker-compose.sqlite.yml']) {
+    const app = (await read('backend/' + name)).split(/^  app:/m)[1]
+    assert.doesNotMatch(app, /^    healthcheck:/m)
+    assert.match(app, /SPRING_PROFILES_ACTIVE: prod/)
+    assert.match(app, /SERVER_PORT: 8825/)
+    assert.match(app, /127\.0\.0\.1:8825:8825/)
+  }
+})
+
 test('existing MySQL compose keeps volumes and root build context', async () => {
   const compose = await read('backend/docker-compose.yml')
   assert.match(compose, /context: \.\./)
@@ -43,7 +57,13 @@ test('existing MySQL compose keeps volumes and root build context', async () => 
   assert.match(compose, /app_uploads:\/app\/uploads/)
   assert.match(compose, /app_gallery_media:\/app\/gallery-media/)
   assert.match(compose, /127\.0\.0\.1:8825:8825/)
-  assert.match(compose, /\$\$\{MYSQL_ROOT_PASSWORD\}/)
+  const database = compose.split(/^  app:/m)[0]
+  assert.doesNotMatch(database, /^    env_file:/m)
+  assert.match(database, /MYSQL_ROOT_PASSWORD: \$\{DB_PASSWORD:\?/)
+  assert.match(database, /MYSQL_PWD="\$\$\{MYSQL_PASSWORD\}" mysql --protocol=TCP/)
+  assert.match(database, /--user="\$\$\{MYSQL_USER\}" --database="\$\$\{MYSQL_DATABASE\}"/)
+  assert.match(database, /SELECT id FROM blog_post LIMIT 0/)
+  assert.match(compose, /mysql:\s+condition: service_healthy/)
   assert.doesNotMatch(compose, /wget/)
 })
 

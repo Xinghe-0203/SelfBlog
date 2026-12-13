@@ -33,6 +33,12 @@ public interface PostQueryService extends IService<BlogPost> {
     /** Stable ID-ordered metadata pagination for discovery; size1..1000, no body selected. */
     IPage<BlogPost> getPublishedMetadata(long page, long size);
 
+    /** 归档：最近 1..100 篇已发布文章的列表字段，不取正文，不受置顶影响。 */
+    List<BlogPost> getRecentPublishedMetadata(int limit);
+
+    /** 全文订阅：与归档同序，额外读取正文、分类和更新时间，不加载作者或标签。 */
+    List<BlogPost> getRecentPublishedForFeed(int limit);
+
     /**
      * 分页查询文章列表
      */

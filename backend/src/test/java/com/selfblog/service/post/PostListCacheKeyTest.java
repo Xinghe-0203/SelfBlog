@@ -1,11 +1,22 @@
 package com.selfblog.service.post;
 
 import com.baomidou.mybatisplus.core.metadata.IPage;
+import com.selfblog.config.cache.CaffeineCacheConfig;
+import com.selfblog.dto.post.PostAdvancedSearchRequest;
 import com.selfblog.dto.post.PostQueryRequest;
+import com.selfblog.mapper.BlogTagMapper;
+import com.selfblog.service.content.TopicService;
+import com.selfblog.support.SqlCapture;
 import com.selfblog.vo.post.PostListResponse;
+import org.apache.ibatis.session.SqlSessionFactory;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.cache.CacheManager;
+import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.transaction.annotation.Transactional;
@@ -13,6 +24,9 @@ import org.springframework.transaction.annotation.Transactional;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
  * 回归：文章列表缓存键必须包含全部过滤维度。
@@ -23,6 +37,7 @@ import static org.junit.jupiter.api.Assertions.*;
  * 同分页参数、不同 keyword 必须返回不同的文章集合。
  */
 @SpringBootTest
+@AutoConfigureMockMvc
 @ActiveProfiles("test")
 @Transactional
 class PostListCacheKeyTest {
@@ -33,9 +48,126 @@ class PostListCacheKeyTest {
 
     @Autowired
     PostQueryService queries;
+    @Autowired
+    BlogTagMapper tagMapper;
 
     @Autowired
     JdbcTemplate jdbc;
+
+    @Autowired TopicService topics;
+    @Autowired CacheManager caches;
+    @Autowired SqlSessionFactory factory;
+    @Autowired MockMvc mvc;
+
+    @BeforeEach
+    @AfterEach
+    void clearCaches() {
+        for (String name : List.of(CaffeineCacheConfig.TRENDING_CACHE, CaffeineCacheConfig.CATEGORY_CACHE)) {
+            var cache = caches.getCache(name);
+            if (cache != null) cache.clear();
+        }
+    }
+
+    @Test
+    void absentCategoryDoesNotCollideWithLiteralNullOverHttp() throws Exception {
+        insertPost(POST_ALPHA, "分类键冲突", "公开列表");
+        mvc.perform(get("/post/list").param("keyword", "分类键冲突"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.records[0].title").value("分类键冲突"));
+        mvc.perform(get("/post/list").param("keyword", "分类键冲突").param("category", "null"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.records").isEmpty());
+    }
+
+    @Test
+    void cardQueriesMatchBodiesWithoutLoadingThemAndKeepTiesStable() {
+        insertPost(POST_ALPHA, "甲文章", "仅正文命中");
+        insertPost(POST_BRAVO, "乙文章", "仅正文命中");
+        jdbc.update("UPDATE blog_post SET create_time = '2026-01-02 00:00:00' WHERE user_id = ?", AUTHOR_ID);
+        var capture = SqlCapture.install(factory);
+        try {
+            for (String sort : List.of("hot", "essence")) {
+                var query = request("仅正文命中");
+                query.setSort(sort);
+                query.setPageSize(1);
+                assertEquals(POST_BRAVO, queries.getPostList(query).getRecords().getFirst().getId());
+                query.setPageNum(2);
+                assertEquals(POST_ALPHA, queries.getPostList(query).getRecords().getFirst().getId());
+            }
+            for (String sort : List.of("view", "like", "time")) {
+                var query = new PostAdvancedSearchRequest();
+                query.setKeyword(" 仅正文命中 ");
+                query.setSortBy(sort);
+                query.setPageSize(1);
+                assertEquals(POST_BRAVO, queries.advancedSearch(query).getRecords().getFirst().getId());
+            }
+            assertEquals(POST_BRAVO, queries.getMyPosts(AUTHOR_ID, 1, 1).getRecords().getFirst().getId());
+            var beyond = queries.getMyPosts(AUTHOR_ID, 3, 1);
+            assertTrue(beyond.getRecords().isEmpty());
+            assertEquals(2, beyond.getTotal());
+            var sqls = capture.containing("FROM blog_post ");
+            assertFalse(sqls.isEmpty());
+            for (String sql : sqls) {
+                String select = sql.substring(0, sql.indexOf("FROM blog_post "));
+                assertFalse(select.contains("content"), sql);
+            }
+        } finally {
+            capture.uninstall();
+        }
+    }
+
+    @Test
+    void advancedSearchKeepsSummaryMatchingAndFiltersInactiveTagsOverHttp() throws Exception {
+        insertPost(POST_ALPHA, "搜索测试甲", null);
+        insertPost(POST_BRAVO, "搜索测试乙", null);
+        jdbc.update("UPDATE blog_post SET summary = '摘要命中' WHERE user_id = ?", AUTHOR_ID);
+        jdbc.update("INSERT INTO blog_tag(id, name, is_deleted) VALUES (889222, '搜索测试', 0)");
+        jdbc.update("INSERT INTO blog_post_tag(post_id, tag_id, is_deleted) VALUES (?, 889222, 0)", POST_ALPHA);
+        jdbc.update("INSERT INTO blog_post_tag(post_id, tag_id, is_deleted) VALUES (?, 889222, 1)", POST_BRAVO);
+        mvc.perform(get("/post/search/advanced").param("keyword", "摘要命中").param("tagId", "889222"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.records.length()").value(1))
+                .andExpect(jsonPath("$.data.records[0].title").value("搜索测试甲"));
+        assertEquals(0, queries.getPostList(request("摘要命中")).getTotal());
+        assertEquals(1, tagMapper.deleteById(889222L));
+        mvc.perform(get("/post/search/advanced").param("keyword", "摘要命中").param("tagId", "889222"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.records").isEmpty());
+    }
+
+    @Test
+    void topicRenameDisableAndDeleteRefreshCachedPostNames() {
+        Long topicId = topics.createTopic("初始名称", null);
+        insertPost(POST_ALPHA, "话题名称缓存", null);
+        jdbc.update("UPDATE blog_post SET topic_ids = ? WHERE id = ?", "[" + topicId + "]", POST_ALPHA);
+        var query = request("话题名称缓存");
+        assertEquals("初始名称", queries.getPostList(query).getRecords().getFirst().getTopicName());
+        topics.updateTopic(topicId, "修改名称", null, null);
+        assertEquals("修改名称", queries.getPostList(query).getRecords().getFirst().getTopicName());
+        topics.toggleStatus(topicId, 0);
+        assertNull(queries.getPostList(query).getRecords().getFirst().getTopicName());
+        assertNull(queries.getPublishedPostDetail(POST_ALPHA).getTopicName());
+        topics.toggleStatus(topicId, 1);
+        assertEquals("修改名称", queries.getPostList(query).getRecords().getFirst().getTopicName());
+        topics.deleteTopic(topicId);
+        assertNull(queries.getPostList(query).getRecords().getFirst().getTopicName());
+    }
+
+    @Test
+    void topicSearchSupportsCurrentAndDoubleEncodedArraysWithoutPartialIdMatches() throws Exception {
+        insertPost(POST_ALPHA, "话题检索甲", null);
+        insertPost(POST_BRAVO, "话题检索乙", null);
+        insertPost(POST_BRAVO + 1, "话题检索丙", null);
+        insertPost(POST_BRAVO + 2, "话题检索丁", null);
+        jdbc.update("UPDATE blog_post SET topic_ids = ? WHERE id = ?", "[889001, 889002]", POST_ALPHA);
+        jdbc.update("UPDATE blog_post SET topic_ids = ? WHERE id = ?", "\"[889002]\"", POST_BRAVO);
+        jdbc.update("UPDATE blog_post SET topic_ids = ? WHERE id = ?", "[1889002, 8890020]", POST_BRAVO + 1);
+        jdbc.update("UPDATE blog_post SET topic_ids = ? WHERE id = ?", "\"已损坏的旧值\"", POST_BRAVO + 2);
+        mvc.perform(get("/post/search/advanced").param("keyword", "话题检索").param("topicId", "889002"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.records.length()").value(2))
+                .andExpect(jsonPath("$.data.total").value(2));
+    }
 
     @Test
     void samePageDifferentKeywordsMustNotShareCacheEntry() {

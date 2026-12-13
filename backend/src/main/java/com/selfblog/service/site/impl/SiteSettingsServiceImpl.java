@@ -29,7 +29,7 @@ public class SiteSettingsServiceImpl implements SiteSettingsService {
             "backgroundImageUrl", "backgroundOverlay", "backgroundFixed",
             "surfaceOpacity", "surfaceBlur",
             // 玻璃感总开关：on = 卡片半透明 + 背景模糊，off = 回到纯色不透明卡片。
-            "glassMode",
+            "glassMode", "glassStyle", "glassHighlight", "glassSaturation", "glassCornerRadius",
             "llmEnabled", "llmBaseUrl", "llmApiKey", "llmModel", "llmTimeoutSeconds", "llmAutoOnPublish",
             "llmProvider", "llmThinking", "llmReasoningEffort", "llmMaxTokens", "llmCommentModeration",
             // 外观深度自定义（v2.0.29）：排版 / 布局 / 呈现 / 动效四个维度。
@@ -151,7 +151,7 @@ public class SiteSettingsServiceImpl implements SiteSettingsService {
     }
 
     @Override
-    @CacheEvict(value = CaffeineCacheConfig.SITE_SETTINGS_CACHE, allEntries = true)
+    @CacheEvict(value = {CaffeineCacheConfig.SITE_SETTINGS_CACHE, CaffeineCacheConfig.FEED_CACHE}, allEntries = true)
     @Transactional(rollbackFor = Exception.class)
     public Map<String, String> updateSettings(Map<String, ?> changes) {
         if (changes == null || changes.isEmpty()) {
@@ -226,6 +226,11 @@ public class SiteSettingsServiceImpl implements SiteSettingsService {
         values.put("surfaceOpacity", "88");
         values.put("surfaceBlur", "12");
         values.put("glassMode", "on");
+        // 液态玻璃单独启用；旧站即使已经开启玻璃感，升级后也继续使用原来的样式。
+        values.put("glassStyle", "classic");
+        values.put("glassHighlight", "38");
+        values.put("glassSaturation", "135");
+        values.put("glassCornerRadius", "0");
         // 外观深度自定义：默认值刻意等于改造前的硬编码取值（16px / 1.75 / 760px / 1em 段距、
         // 默认圆角与阴影、标准密度、完整 hero 与文章封面、默认动效），保证升级零回归。
         values.put("fontFamily", "system");
@@ -377,6 +382,15 @@ public class SiteSettingsServiceImpl implements SiteSettingsService {
             case "surfaceBlur" -> requireIntegerInRange(value, 0, 40, "卡片模糊半径需为 0-40 之间的整数");
             case "glassMode" -> {
                 if (!GLASS_MODES.contains(value)) throw new BusinessException(400, "请选择有效的玻璃感模式");
+            }
+            case "glassStyle" -> {
+                if (!Set.of("classic", "liquid").contains(value)) throw new BusinessException(400, "请选择有效的玻璃样式");
+            }
+            case "glassHighlight" -> requireIntegerInRange(value, 0, 100, "高光强度需为 0-100 之间的整数");
+            case "glassSaturation" -> requireIntegerInRange(value, 100, 180, "玻璃饱和度需为 100-180 之间的整数");
+            case "glassCornerRadius" -> {
+                // 0 表示使用原来的圆角预设；自定义圆角与玻璃开关独立。
+                if (!"0".equals(value)) requireIntegerInRange(value, 6, 40, "自定义圆角需为 0 或 6-40 之间的整数（px）");
             }
             case "fontFamily" -> {
                 if (!Set.of("system", "sans", "serif", "mono").contains(value)) {

@@ -1,46 +1,78 @@
 package com.selfblog.config;
 
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.beans.factory.config.BeanFactoryPostProcessor;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.core.env.ConfigurableEnvironment;
 import org.springframework.core.env.Environment;
-import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
 import java.util.List;
 
-/** 校验运行配置。测试使用独立数据源和测试凭据。错误信息只列键名，不输出配置值。 */
-@ConditionalOnProperty(name = "env.validation.enabled", havingValue = "true", matchIfMissing = true)
-@Component
+/** 在数据源、迁移器、作者账号和令牌服务初始化之前处理运行配置。 */
+@Configuration(proxyBeanMethods = false)
 public class EnvValidationConfig {
 
-    public EnvValidationConfig(Environment env) {
+    /**
+     * 配置文件和 profile 已加载，普通单例尚未实例化。不依赖扫描顺序，也不依赖是否调用了 main。
+     * LocalSecrets 是无注入依赖的文件存储，首次登录与 JWT 共用同一实例。
+     */
+    @Bean
+    static BeanFactoryPostProcessor prepareRuntime(ConfigurableEnvironment env, LocalSecrets secrets) {
+        return ignored -> {
+            boolean validate = env.getProperty("env.validation.enabled", Boolean.class, true);
+            if (validate) {
+                validateOverrides(env);
+            }
+            // 测试独立提供 jwt.secret，不应读写工作目录；关闭校验时仍允许常规部署自动生成密钥。
+            if (validate || env.getProperty("jwt.secret", "").isBlank()) {
+                secrets.configureJwt(env);
+            }
+        };
+    }
+
+    /** 先聚合显式配置错误，再写本地文件。异常仅包含配置名和约束，不回显输入值。 */
+    static void validateOverrides(Environment env) {
         List<String> errors = new ArrayList<>();
-        String dbType = env.getRequiredProperty("DB_TYPE");
+        String dbType = env.getProperty("DB_TYPE");
         if ("mysql".equalsIgnoreCase(dbType)) {
-            for (String key : List.of("DB_HOST", "DB_PORT", "DB_NAME", "DB_USERNAME")) {
+            for (String key : List.of("DB_HOST", "DB_NAME", "DB_USERNAME")) {
                 if (env.getProperty(key, "").isBlank()) {
                     errors.add(key + " 未配置");
                 }
             }
+            requirePositiveNumber(env, "DB_PORT", "DB_PORT", 65535, errors);
             requireSecret(env, "DB_PASSWORD", 8, errors);
         } else if (!"sqlite".equalsIgnoreCase(dbType)) {
             errors.add("DB_TYPE 只支持 sqlite 或 mysql");
         }
 
-        requireSecret(env, "JWT_SECRET", 32, errors);
+        // 空值与未配置含义相同：Compose 默认传入空串，首次启动由 LocalSecrets 生成。
+        if (!env.getProperty("JWT_SECRET", "").isBlank()) {
+            requireSecret(env, "JWT_SECRET", 32, errors);
+        }
         if (!env.getProperty("ADMIN_PASSWORD", "").isBlank()) {
             requireSecret(env, "ADMIN_PASSWORD", 12, errors);
         }
-        // 与 JwtUtils 使用同一组属性，未覆盖时沿用 application.yml 中的时长。
-        if (env.getRequiredProperty("jwt.expiration", Long.class) <= 0) {
-            errors.add("JWT_EXPIRATION 必须为正毫秒数");
-        }
-        if (env.getRequiredProperty("jwt.refresh-expiration", Long.class) <= 0) {
-            errors.add("JWT_REFRESH_EXPIRATION 必须为正毫秒数");
-        }
+        requirePositiveNumber(env, "jwt.expiration", "JWT_EXPIRATION", Long.MAX_VALUE, errors);
+        requirePositiveNumber(env, "jwt.refresh-expiration", "JWT_REFRESH_EXPIRATION", Long.MAX_VALUE, errors);
 
         if (!errors.isEmpty()) {
             throw new IllegalStateException("请检查 .env 或环境变量，" + String.join("，", errors));
         }
+    }
+
+    private static void requirePositiveNumber(Environment env, String property, String key, long maximum,
+                                              List<String> errors) {
+        try {
+            long value = Long.parseLong(env.getProperty(property, ""));
+            if (value > 0 && value <= maximum) {
+                return;
+            }
+        } catch (NumberFormatException ignored) {
+            // 不附带原异常，避免失败值随堆栈被打印。
+        }
+        errors.add(key + (maximum == Long.MAX_VALUE ? " 必须为正毫秒数" : " 必须在 1 至 " + maximum + " 之间"));
     }
 
     private static void requireSecret(Environment env, String key, int minLength, List<String> errors) {

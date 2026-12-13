@@ -1,8 +1,8 @@
 # =============================================================================
 # SelfBlog CI
 #
-# 四个任务都做真实执行，而不是“文件存在性”检查：
-#   backend  —— H2 全量测试（测试默认配置）
+# 各项检查都做真实执行，而不是“文件存在性”检查：
+#   backend  —— H2 与临时 SQLite 文件库各跑一次全量测试
 #   frontend —— npm ci + lint/format/type 检查 + 单测 + 部署契约 + 构建
 #   mysql    —— 用 schema-fresh-install.sql 初始化真实 MySQL 8，再跑后端测试
 #   docker   —— 真实构建镜像、起容器、等健康检查、抓取服务端渲染首页
@@ -27,7 +27,11 @@ concurrency:
 
 jobs:
   backend:
-    name: Backend tests (H2)
+    name: Backend tests (${{ matrix.engine }})
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [H2, SQLite]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -36,10 +40,11 @@ jobs:
           distribution: temurin
           java-version: '21'
           cache: maven
-      # 必须带两个 skip：否则 frontend-maven-plugin 会在构建后端时重装 Node 并重建前端
+      - name: Check backend runner contracts
+        if: matrix.engine == 'H2'
+        run: python3 -B scripts/test_backend_runner.py
       - name: Run backend tests
-        working-directory: backend
-        run: ./mvnw -B -ntp test -Dskip.npm=true -Dskip.installnodenpm=true
+        run: python3 scripts/test_backend.py ${{ matrix.engine }}
 
   frontend:
     name: Frontend checks
@@ -79,16 +84,6 @@ jobs:
           --health-interval=10s
           --health-timeout=5s
           --health-retries=12
-    env:
-      # 用真实 MySQL 顶掉测试的 H2 数据源（DatabaseConfig 按 DB_TYPE 选择）
-      DB_TYPE: mysql
-      DB_HOST: 127.0.0.1
-      DB_PORT: '3306'
-      DB_NAME: campus_blog
-      DB_USERNAME: root
-      DB_PASSWORD: root
-      # test/resources/schema.sql 是 H2 专用的，MySQL 库由下面的脚本初始化
-      SPRING_SQL_INIT_MODE: never
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-java@v6
@@ -99,8 +94,13 @@ jobs:
       - name: Initialize MySQL with the fresh-install script
         run: mysql --protocol=tcp -h 127.0.0.1 -P 3306 -u root -proot < backend/schema-fresh-install.sql
       - name: Run backend tests against MySQL
-        working-directory: backend
-        run: ./mvnw -B -ntp test -Dskip.npm=true -Dskip.installnodenpm=true
+        env:
+          # 只允许显式指定的本地测试库，不读取应用的 DB_* 连接信息。
+          SELFBLOG_TEST_MYSQL_PORT: '3306'
+          SELFBLOG_TEST_MYSQL_NAME: campus_blog
+          SELFBLOG_TEST_MYSQL_USERNAME: root
+          SELFBLOG_TEST_MYSQL_PASSWORD: root
+        run: python3 scripts/test_backend.py mysql
 
   docker:
     name: Docker image smoke test

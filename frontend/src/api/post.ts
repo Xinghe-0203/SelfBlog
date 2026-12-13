@@ -22,22 +22,23 @@ import type {
 /**
  * 文章列表的缓存键。
  *
- * 参数按**固定顺序**拼接，而不是 JSON.stringify(params)：对象的键序取决于写入顺序，
- * 同一个语义的请求可能因为参数对象构造顺序不同而算出两个键，缓存就失效了。
+ * 固定顺序的数组不受参数写入顺序影响；逐字段编码，分类和关键词中的 | 不会跨字段串键。
  */
 function listCacheKey(params: PostListParams): string {
-  return [
-    'post:list',
-    params.pageNum ?? 1,
-    params.pageSize ?? 10,
-    params.sort ?? '',
-    params.sortBy ?? '',
-    params.tagId ?? '',
-    params.category ?? '',
-    params.keyword ?? '',
-    params.userId ?? '',
-    params.status ?? ''
-  ].join('|')
+  return (
+    'post:list|' +
+    JSON.stringify([
+      params.pageNum ?? 1,
+      params.pageSize ?? 10,
+      params.sort ?? '',
+      params.sortBy ?? '',
+      params.tagId ?? '',
+      params.category ?? '',
+      params.keyword ?? '',
+      params.userId ?? '',
+      params.status ?? ''
+    ])
+  )
 }
 
 /** 公开只读列表的缓存时长（毫秒）。取短到「作者刚发的一篇文章不会被藏太久」。 */
@@ -55,7 +56,7 @@ export const postApi = {
   createPost(data: CreatePostRequest): Promise<ApiResponse<Post>> {
     return api
       .post<unknown, ApiResponse<Post>>('/post', data)
-      .finally(() => invalidateApiCache('post:'))
+      .finally(() => invalidateApiCache('post:', 'tag:'))
   },
 
   /**
@@ -64,7 +65,7 @@ export const postApi = {
   updatePost(id: number | string, data: UpdatePostRequest): Promise<ApiResponse<Post>> {
     return api
       .put<unknown, ApiResponse<Post>>(`/post/${id}`, data)
-      .finally(() => invalidateApiCache('post:'))
+      .finally(() => invalidateApiCache('post:', 'tag:'))
   },
 
   /**
@@ -73,7 +74,7 @@ export const postApi = {
   deletePost(id: number | string): Promise<ApiResponse> {
     return api
       .delete<unknown, ApiResponse>(`/post/${id}`)
-      .finally(() => invalidateApiCache('post:'))
+      .finally(() => invalidateApiCache('post:', 'tag:'))
   },
 
   /**
@@ -178,7 +179,7 @@ export const postApi = {
   schedulePost(id: number | string, scheduledAt: string): Promise<ApiResponse> {
     return api
       .put<unknown, ApiResponse>(`/post/${id}/schedule`, { scheduledAt })
-      .finally(() => invalidateApiCache('post:'))
+      .finally(() => invalidateApiCache('post:', 'tag:'))
   },
 
   /**
@@ -187,7 +188,7 @@ export const postApi = {
   publishNow(id: number | string): Promise<ApiResponse> {
     return api
       .put<unknown, ApiResponse>(`/post/${id}/publish-now`)
-      .finally(() => invalidateApiCache('post:'))
+      .finally(() => invalidateApiCache('post:', 'tag:'))
   },
 
   // ==================== 修订历史 ====================
@@ -218,7 +219,7 @@ export const postApi = {
   ): Promise<ApiResponse<Post>> {
     return api
       .put<unknown, ApiResponse<Post>>(`/post/${postId}/revisions/${revisionId}/restore`)
-      .finally(() => invalidateApiCache('post:'))
+      .finally(() => invalidateApiCache('post:', 'tag:'))
   },
 
   /**

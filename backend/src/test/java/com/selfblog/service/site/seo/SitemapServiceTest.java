@@ -57,9 +57,9 @@ class SitemapServiceTest {
         List<Object[]> rows = new ArrayList<>();
         for (long index = 0; index < 1001; index++) rows.add(new Object[] { 2_000_000L + index, "批量文章" + index });
         jdbc.batchUpdate("INSERT INTO blog_post(id,user_id,title,content,status,is_deleted,create_time) "
-                + "VALUES(?,1,?,'正文',1,0,TIMESTAMP '2026-10-01 08:00:00')", rows);
-        jdbc.update("INSERT INTO blog_post(id,user_id,title,content,status,is_deleted,create_time) VALUES(2999999,1,'待审草稿','x',0,0,TIMESTAMP '2026-10-01 08:00:00')");
-        jdbc.update("INSERT INTO blog_post(id,user_id,title,content,status,is_deleted,create_time) VALUES(2999998,1,'已删除','x',1,1,TIMESTAMP '2026-10-01 08:00:00')");
+                + "VALUES(?,1,?,'正文',1,0,'2026-10-01 08:00:00')", rows);
+        jdbc.update("INSERT INTO blog_post(id,user_id,title,content,status,is_deleted,create_time) VALUES(2999999,1,'待审草稿','x',0,0,'2026-10-01 08:00:00')");
+        jdbc.update("INSERT INTO blog_post(id,user_id,title,content,status,is_deleted,create_time) VALUES(2999998,1,'已删除','x',1,1,'2026-10-01 08:00:00')");
 
         String shardOne = sitemaps.shard("posts", 1, BASE);
         String shardTwo = sitemaps.shard("posts", 2, BASE);
@@ -101,6 +101,20 @@ class SitemapServiceTest {
         assertFalse(sitemaps.index(BASE).contains("sitemap-pages-1.xml"));
     }
 
+    @Test void noindexDetailTemplatesExcludeTheirShardsWithoutHidingTheTagDirectory() {
+        jdbc.update("INSERT INTO blog_tag(id,name,is_deleted) VALUES(880001,'技术',0)");
+        jdbc.update("INSERT INTO blog_post(id,user_id,title,content,status,is_deleted) VALUES(880011,1,'文章','正文',1,0)");
+        for (String id : List.of("post", "tag")) {
+            String kind = id + "s";
+            assertTrue(sitemaps.index(BASE).contains("sitemap-" + kind + "-1.xml"));
+            pages.saveDraft(id, 0, null, config(Map.of("seo", Map.of("indexable", false))));
+            pages.publish(id, 1);
+            assertFalse(sitemaps.index(BASE).contains("sitemap-" + kind + "-1.xml"));
+            assertEquals(404, assertThrows(BusinessException.class, () -> sitemaps.shard(kind, 1, BASE)).getCode());
+        }
+        assertTrue(sitemaps.shard("site", 1, BASE).contains(BASE + "/tags"));
+    }
+
     @Test void emptyCollectionsAreNotAdvertisedAndTheirShardsAreReal404() {
         // 索引不能列出一个永远不会成功返回的分片。
         String index = sitemaps.index(BASE);
@@ -115,11 +129,11 @@ class SitemapServiceTest {
         jdbc.update("INSERT INTO blog_tag(id,name,is_deleted) VALUES(880001,'服务端渲染',0)");
         jdbc.update("INSERT INTO blog_tag(id,name,is_deleted) VALUES(880002,'空标签',0)");
         jdbc.update("INSERT INTO blog_post(id,user_id,title,content,status,is_deleted,create_time,update_time) "
-                + "VALUES(880011,1,'旧文','x',1,0,TIMESTAMP '2026-10-01 08:00:00',TIMESTAMP '2026-10-02 08:00:00')");
+                + "VALUES(880011,1,'旧文','x',1,0,'2026-10-01 08:00:00','2026-10-02 08:00:00')");
         jdbc.update("INSERT INTO blog_post(id,user_id,title,content,status,is_deleted,create_time,update_time) "
-                + "VALUES(880012,1,'新文','x',1,0,TIMESTAMP '2026-10-05 08:00:00',TIMESTAMP '2026-10-09 12:30:00')");
+                + "VALUES(880012,1,'新文','x',1,0,'2026-10-05 08:00:00','2026-10-09 12:30:00')");
         jdbc.update("INSERT INTO blog_post(id,user_id,title,content,status,is_deleted,create_time,update_time) "
-                + "VALUES(880013,1,'草稿','x',0,0,TIMESTAMP '2026-12-01 08:00:00',TIMESTAMP '2026-12-01 08:00:00')");
+                + "VALUES(880013,1,'草稿','x',0,0,'2026-12-01 08:00:00','2026-12-01 08:00:00')");
         jdbc.update("INSERT INTO blog_post_tag(post_id,tag_id,is_deleted) VALUES(880011,880001,0)");
         jdbc.update("INSERT INTO blog_post_tag(post_id,tag_id,is_deleted) VALUES(880012,880001,0)");
         jdbc.update("INSERT INTO blog_post_tag(post_id,tag_id,is_deleted) VALUES(880013,880002,0)");

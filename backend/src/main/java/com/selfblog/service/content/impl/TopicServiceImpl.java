@@ -4,12 +4,14 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.selfblog.common.exception.BusinessException;
+import com.selfblog.config.cache.CaffeineCacheConfig;
 import com.selfblog.entity.Topic;
 import com.selfblog.mapper.TopicMapper;
 import com.selfblog.service.content.TopicService;
 import com.selfblog.utils.HtmlSanitizer;
 import com.selfblog.utils.SqlLikeUtils;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.cache.annotation.CacheEvict;
 import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -180,6 +182,7 @@ public class TopicServiceImpl extends ServiceImpl<TopicMapper, Topic> implements
      * 更新话题。事务边界放在服务层：控制器只做参数校验与委托，不应持有事务注解。
      */
     @Override
+    @CacheEvict(value = CaffeineCacheConfig.TRENDING_CACHE, allEntries = true)
     @Transactional(rollbackFor = Exception.class)
     public Topic updateTopic(Long id, String name, String description, Integer status) {
         Topic topic = this.getById(id);
@@ -221,6 +224,7 @@ public class TopicServiceImpl extends ServiceImpl<TopicMapper, Topic> implements
      * 删除话题。事务边界放在服务层。
      */
     @Override
+    @CacheEvict(value = CaffeineCacheConfig.TRENDING_CACHE, allEntries = true)
     @Transactional(rollbackFor = Exception.class)
     public void deleteTopic(Long id) {
         Topic topic = this.getById(id);
@@ -234,6 +238,7 @@ public class TopicServiceImpl extends ServiceImpl<TopicMapper, Topic> implements
      * 切换话题状态。事务边界放在服务层。
      */
     @Override
+    @CacheEvict(value = CaffeineCacheConfig.TRENDING_CACHE, allEntries = true)
     @Transactional(rollbackFor = Exception.class)
     public void toggleStatus(Long id, Integer status) {
         if (status == null || (status != 0 && status != 1)) {

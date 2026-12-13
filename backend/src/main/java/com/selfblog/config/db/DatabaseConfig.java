@@ -85,7 +85,7 @@ public class DatabaseConfig {
             }
             runMigrations(pool);
             return pool;
-        } catch (RuntimeException e) {
+        } catch (RuntimeException | Error e) {
             // Bean 尚未交给 Spring，初始化失败时由这里释放数据库连接。
             pool.close();
             throw e;

@@ -88,7 +88,7 @@ class SeoAuditServiceTest {
     private void insertPost(long id, String title, String summary, String coverUrl, int status) {
         jdbc.update("INSERT INTO blog_post (id, user_id, title, summary, content, category, cover_url, status, "
                         + "create_time, update_time, is_deleted) VALUES (?, 1, ?, ?, ?, ?, ?, ?, "
-                        + "TIMESTAMP '2026-10-15 10:00:00', TIMESTAMP '2026-10-15 10:00:00', 0)",
+                        + "'2026-10-15 10:00:00', '2026-10-15 10:00:00', 0)",
                 id, title, summary, "正文内容", "后端", coverUrl, status);
     }
 

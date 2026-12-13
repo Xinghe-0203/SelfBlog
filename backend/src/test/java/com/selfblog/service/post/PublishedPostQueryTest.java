@@ -1,6 +1,7 @@
 package com.selfblog.service.post;
 
 import com.selfblog.common.exception.BusinessException;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -19,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.*;
 class PublishedPostQueryTest {
     @Autowired PostQueryService queries;
     @Autowired JdbcTemplate jdbc;
+    @Autowired TransactionTemplate transaction;
     @BeforeEach void data() {
         jdbc.update("DELETE FROM blog_post");
         insert(880001, 1, 0); insert(880002, 0, 0); insert(880003, 1, 1);
@@ -36,6 +38,17 @@ class PublishedPostQueryTest {
         assertEquals("严格公开正文", queries.getPublishedPostDetail(880001L).getContent());
         assertEquals(7L, jdbc.queryForObject("SELECT view_count FROM blog_post WHERE id=880001", Long.class));
     }
+    @Test void missingTopicDoesNotPoisonTheArticleTransaction() {
+        jdbc.update("UPDATE blog_post SET topic_ids = ? WHERE id = 880001", "[889001]");
+        transaction.executeWithoutResult(status -> {
+            var post = queries.getPublishedPostDetail(880001L);
+            assertEquals("严格公开正文", post.getContent());
+            assertNull(post.getTopicId());
+            assertNull(post.getTopicName());
+            assertFalse(status.isRollbackOnly(), "可选话题缺失不能把文章事务标为回滚，否则提交时会变为 500");
+        });
+    }
+
     @Test void deletedAndMissingBodiesAreNotPublic() {
         for (long id : List.of(880003L, 999999L)) assertEquals(404, assertThrows(BusinessException.class, () -> queries.getPublishedPostDetail(id)).getCode());
     }

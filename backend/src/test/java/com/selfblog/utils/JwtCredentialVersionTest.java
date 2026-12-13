@@ -17,6 +17,9 @@ import org.springframework.test.util.ReflectionTestUtils;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Date;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -123,33 +126,24 @@ class JwtCredentialVersionTest {
 
     @Test
     void resetBetweenRefreshValidationAndIssuanceCannotUpgradeCredentialVersion() {
-        JwtUtils racing = spy(jwt);
-        String old = racing.generateRefreshToken(1L, "author", "admin");
-        doAnswer(invocation -> {
-            invocation.callRealMethod();
-            password.set("concurrently-reset-bcrypt-hash");
-            return null;
-        }).when(racing).revokeToken(old);
-        String next = racing.rotateRefreshToken(old);
-        assertEquals(racing.getCredentialVersionFromToken(old), racing.getCredentialVersionFromToken(next));
-        assertTrue(racing.isTokenRevoked(next));
+        String old = jwt.generateRefreshToken(1L, "author", "admin");
+        when(mapper.selectById(1L)).thenAnswer(invocation ->
+                user(password.getAndSet("concurrently-reset-bcrypt-hash")));
+        String next = jwt.rotateRefreshToken(old);
+        assertEquals(jwt.getCredentialVersionFromToken(old), jwt.getCredentialVersionFromToken(next));
+        assertTrue(jwt.isTokenRevoked(next));
     }
 
     @Test
     void controllerRefreshKeepsOldVersionIfPasswordChangesAfterValidation() {
-        JwtUtils racing = spy(jwt);
-        String old = racing.generateRefreshToken(1L, "author", "admin");
-        doAnswer(invocation -> {
-            invocation.callRealMethod();
-            password.set("concurrently-reset-bcrypt-hash");
-            return null;
-        }).when(racing).revokeToken(old);
+        String old = jwt.generateRefreshToken(1L, "author", "admin");
+        when(mapper.selectById(1L)).thenAnswer(invocation ->
+                user(password.getAndSet("concurrently-reset-bcrypt-hash")));
         SysUserService service = mock(SysUserService.class);
-        when(service.getById(1L)).thenReturn(user(password.get()));
-        SysUserController controller = new SysUserController(service, racing);
+        SysUserController controller = new SysUserController(service, jwt);
         var response = controller.refreshToken("Bearer " + old).getData();
-        assertTrue(racing.isTokenRevoked(response.getToken()));
-        assertTrue(racing.isTokenRevoked(response.getRefreshToken()));
+        assertTrue(jwt.isTokenRevoked(response.getToken()));
+        assertTrue(jwt.isTokenRevoked(response.getRefreshToken()));
     }
 
     @Test
@@ -172,6 +166,48 @@ class JwtCredentialVersionTest {
         var response = service.login(request);
         assertTrue(jwt.isTokenRevoked(response.getToken()));
         assertTrue(jwt.isTokenRevoked(response.getRefreshToken()));
+    }
+
+    @Test
+    void overlappingRefreshCallsConsumeOneSessionExactlyOnce() throws Exception {
+        String old = jwt.generateRefreshToken(1L, "author", "admin");
+        CyclicBarrier snapshots = new CyclicBarrier(2);
+        when(mapper.selectById(1L)).thenAnswer(invocation -> {
+            snapshots.await(5, TimeUnit.SECONDS);
+            return user(password.get());
+        });
+        var workers = Executors.newFixedThreadPool(2);
+        try {
+            var first = workers.submit(() -> refreshResult(old));
+            var second = workers.submit(() -> refreshResult(old));
+            assertNotEquals(first.get(10, TimeUnit.SECONDS), second.get(10, TimeUnit.SECONDS));
+            assertEquals(1, jwt.getUserDeviceCount(1L));
+            assertTrue(jwt.isTokenRevoked(old));
+        } finally {
+            workers.shutdownNow();
+        }
+    }
+
+    private boolean refreshResult(String old) {
+        try {
+            var response = jwt.refreshSession(old);
+            assertNotNull(response.getToken());
+            assertNotNull(response.getRefreshToken());
+            return true;
+        } catch (BusinessException e) {
+            assertEquals(401, e.getCode());
+            return false;
+        }
+    }
+
+    @Test
+    void changingRoleRequiresANewSession() {
+        String token = jwt.generateToken(1L, "author", "admin");
+        SysUser current = user(password.get());
+        current.setRole("user");
+        when(mapper.selectById(1L)).thenReturn(current);
+        assertTrue(jwt.isTokenRevoked(token));
+        assertFalse(jwt.isTokenRevoked(jwt.generateToken(1L, "author", "user")));
     }
 
     private JwtUtils newInstance() {

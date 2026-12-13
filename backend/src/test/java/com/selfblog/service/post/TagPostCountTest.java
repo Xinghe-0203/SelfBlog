@@ -35,6 +35,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 class TagPostCountTest {
     @Autowired BlogTagService tags;
     @Autowired BlogPostService posts;
+    @Autowired PostTrashService trash;
+    @Autowired PostPublishService publisher;
     @Autowired JdbcTemplate jdbc;
     @Autowired CacheManager caches;
 
@@ -52,6 +54,8 @@ class TagPostCountTest {
     private void clearCache() {
         var hotTags = caches.getCache(CaffeineCacheConfig.HOT_TAGS_CACHE);
         if (hotTags != null) hotTags.clear();
+        var trending = caches.getCache(CaffeineCacheConfig.TRENDING_CACHE);
+        if (trending != null) trending.clear();
         var category = caches.getCache(CaffeineCacheConfig.CATEGORY_CACHE);
         if (category != null) category.clear();
     }
@@ -68,6 +72,37 @@ class TagPostCountTest {
         insertDraftPost("草稿文章", tag.getId());
         clearCache();
         assertEquals(1L, countOf(tag.getId()));
+    }
+
+    @Test
+    void warmIndexTracksExistingTagIdsAcrossPublishRetagDeleteAndRestore() {
+        var first = tags.createTag("原标签").getId();
+        var second = tags.createTag("新标签").getId();
+        assertEquals(0L, countOf(first));
+        Long postId = posts.createPost(request("公开标签计数", first), 1L);
+        assertEquals(1L, countOf(first));
+
+        var update = request("公开标签计数", second);
+        update.setId(postId);
+        posts.updatePost(update, 1L);
+        assertEquals(0L, countOf(first));
+        assertEquals(1L, countOf(second));
+
+        posts.adminDeletePost(postId, 1L);
+        assertEquals(0L, countOf(second));
+        trash.restore(postId, 1L);
+        assertEquals(1L, countOf(second));
+    }
+
+    @Test
+    void warmIndexExcludesScheduledPostsUntilPublished() {
+        var tagId = tags.createTag("排期标签").getId();
+        var scheduled = request("排期计数", tagId);
+        scheduled.setScheduledAt(java.time.LocalDateTime.now().plusDays(1).withNano(0).toString());
+        Long id = posts.createPost(scheduled, 1L);
+        assertEquals(0L, countOf(tagId));
+        publisher.publishNow(id, 1L, true);
+        assertEquals(1L, countOf(tagId));
     }
 
     @Test

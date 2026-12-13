@@ -23,6 +23,10 @@ import org.xml.sax.InputSource;
 import javax.xml.parsers.DocumentBuilderFactory;
 import java.io.StringReader;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -75,8 +79,8 @@ class DiscoveryControllerTest {
         jdbc.update("DELETE FROM blog_post");
         jdbc.update("DELETE FROM blog_tag");
         jdbc.update("DELETE FROM site_setting WHERE setting_key IN ('adminPath') OR setting_key LIKE 'page.%'");
-        jdbc.update("INSERT INTO blog_post(id,user_id,title,summary,content,status,is_deleted,create_time) VALUES(991001,1,'一号文章','摘要一','正文一',1,0,TIMESTAMP '2026-10-10 09:00:00')");
-        jdbc.update("INSERT INTO blog_post(id,user_id,title,content,status,is_deleted,create_time) VALUES(991002,1,'草稿','不可见',0,0,TIMESTAMP '2026-10-11 09:00:00')");
+        jdbc.update("INSERT INTO blog_post(id,user_id,title,summary,content,status,is_deleted,create_time) VALUES(991001,1,'一号文章','摘要一','正文一',1,0,'2026-10-10 09:00:00')");
+        jdbc.update("INSERT INTO blog_post(id,user_id,title,content,status,is_deleted,create_time) VALUES(991002,1,'草稿','不可见',0,0,'2026-10-11 09:00:00')");
         jdbc.update("INSERT INTO blog_tag(id,name,is_deleted) VALUES(992001,'技术',0)");
     }
 
@@ -135,8 +139,35 @@ class DiscoveryControllerTest {
         assertEquals("一号文章", item.getStr("title"));
         assertEquals("摘要一", item.getStr("summary"));
         assertFalse(item.getStr("content_html").isEmpty(), "content_html 不能为空");
-        assertNotNull(item.getStr("date_published"));
-        assertEquals("2026-10-10T09:00:00+08:00", item.getStr("date_published"));
+    }
+
+    @Test void feedsPreserveTheSamePublicationInstantInTheServerTimeZone() throws Exception {
+        // BlogPost 按服务器本地时间落库。固定的是同一时刻：UTC 的 01:00 即上海的 09:00。
+        ZoneId zone = ZoneId.systemDefault();
+        OffsetDateTime published = Instant.parse("2026-10-10T01:00:00Z").atZone(zone).toOffsetDateTime();
+        OffsetDateTime modified = Instant.parse("2026-10-10T02:03:04Z").atZone(zone).toOffsetDateTime();
+        jdbc.update("UPDATE blog_post SET create_time=?, update_time=? WHERE id=991001",
+                published.toLocalDateTime(), modified.toLocalDateTime());
+
+        String json = utf8(mvc.perform(get("/feed.json")).andExpect(status().isOk()).andReturn());
+        var item = cn.hutool.json.JSONUtil.parseObj(json).getJSONArray("items").getJSONObject(0);
+        assertEquals(published.format(DateTimeFormatter.ISO_OFFSET_DATE_TIME), item.getStr("date_published"));
+        assertEquals(modified.format(DateTimeFormatter.ISO_OFFSET_DATE_TIME), item.getStr("date_modified"));
+
+        Document atom = parseXml(utf8(mvc.perform(get("/atom.xml")).andExpect(status().isOk()).andReturn()));
+        assertEquals(modified, OffsetDateTime.parse(atom.getElementsByTagName("updated").item(0).getTextContent()));
+        var entry = (org.w3c.dom.Element) atom.getElementsByTagName("entry").item(0);
+        assertEquals(published, OffsetDateTime.parse(entry.getElementsByTagName("published").item(0).getTextContent()));
+        assertEquals(modified, OffsetDateTime.parse(entry.getElementsByTagName("updated").item(0).getTextContent()));
+
+        Document rss = parseXml(utf8(mvc.perform(get("/feed.xml")).andExpect(status().isOk()).andReturn()));
+        assertEquals(published, OffsetDateTime.parse(rss.getElementsByTagName("pubDate").item(0).getTextContent(),
+                DateTimeFormatter.RFC_1123_DATE_TIME));
+        assertEquals(modified, OffsetDateTime.parse(rss.getElementsByTagName("lastBuildDate").item(0).getTextContent(),
+                DateTimeFormatter.RFC_1123_DATE_TIME));
+
+        String article = utf8(mvc.perform(get("/post/991001")).andExpect(status().isOk()).andReturn());
+        assertEquals(published, OffsetDateTime.parse(org.jsoup.Jsoup.parse(article).select("time[datetime]").attr("datetime")));
     }
 
     @Test void feedsKeepTheirOwnHundredItemLimitAndPublishedOnlyContent() throws Exception {
@@ -144,13 +175,35 @@ class DiscoveryControllerTest {
         for (long id = 1000000; id < 1000110; id++) {
             rows.add(new Object[] { id, "批量文章" + id });
         }
-        jdbc.batchUpdate("INSERT INTO blog_post(id,user_id,title,content,status,is_deleted,create_time) VALUES(?,1,?,'正文',1,0,TIMESTAMP '2026-10-12 09:00:00')", rows);
+        jdbc.batchUpdate("INSERT INTO blog_post(id,user_id,title,content,status,is_deleted,create_time) VALUES(?,1,?,'正文',1,0,'2026-10-12 09:00:00')", rows);
+        // 小 ID 的新文章也要排在最前；同一时间再按 ID 降序，不能先取最小或最大的 100 个 ID。
+        jdbc.update("UPDATE blog_post SET create_time='2026-10-13 09:00:00' WHERE id=991001");
+        jdbc.update("INSERT INTO blog_post(id,user_id,title,content,status,is_deleted,create_time) "
+                + "VALUES(1000110,1,'未记录发布时间','正文',1,0,NULL)");
         String feed = mvc.perform(get("/feed.xml")).andExpect(status().isOk())
                 .andExpect(content().contentTypeCompatibleWith("application/rss+xml"))
                 .andReturn().getResponse().getContentAsString();
         assertEquals(100, feed.split("<item>", -1).length - 1);
         assertFalse(feed.contains("991002"));
-        assertTrue(feed.contains("https://blog.example.com/post/"));
+        for (String document : List.of(feed,
+                utf8(mvc.perform(get("/atom.xml")).andExpect(status().isOk()).andReturn()),
+                utf8(mvc.perform(get("/feed.json")).andExpect(status().isOk()).andReturn()),
+                utf8(mvc.perform(get("/archives")).andExpect(status().isOk()).andReturn()))) {
+            int first = document.indexOf("/post/991001");
+            int second = document.indexOf("/post/1000109");
+            int last = document.indexOf("/post/1000011");
+            assertTrue(first >= 0 && first < second && second < last);
+            assertFalse(document.contains("/post/1000010"));
+            assertFalse(document.contains("/post/1000110"));
+            assertFalse(document.contains("/post/991002"));
+        }
+    }
+
+    @Test void changingSiteSettingsInvalidatesCachedFeedMetadata() throws Exception {
+        mvc.perform(get("/feed.json")).andExpect(status().isOk());
+        settings.updateSettings(java.util.Map.of("siteTitle", "新的站点标题"));
+        mvc.perform(get("/feed.json")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.title").value("新的站点标题"));
     }
 
     @Test void adminConfiguredDomainTakesEffectImmediatelyAndFallsBackWhenCleared() throws Exception {
@@ -178,11 +231,11 @@ class DiscoveryControllerTest {
     @Test void rssFeedCarriesFullRenderedHtmlAndSplitsCdataTerminators() throws Exception {
         // 正文里带字面 ]]>（代码围栏内）：未拆分会让 CDATA 提前终止、整份 XML 解析失败
         jdbc.update("INSERT INTO blog_post(id,user_id,title,summary,content,status,is_deleted,create_time) "
-                        + "VALUES(991003,1,'代码文章','摘要甲',?,1,0,TIMESTAMP '2026-10-13 09:00:00')",
+                        + "VALUES(991003,1,'代码文章','摘要甲',?,1,0,'2026-10-13 09:00:00')",
                 "段落文字\n\n```text\nBefore ]]> After\n```\n");
         // 已发布但软删除的文章同样不能进全文订阅（摘要与正文都不得出现）
         jdbc.update("INSERT INTO blog_post(id,user_id,title,summary,content,status,is_deleted,create_time) "
-                + "VALUES(991004,1,'被删文章','不可见正文','不可见正文',1,1,TIMESTAMP '2026-10-14 09:00:00')");
+                + "VALUES(991004,1,'被删文章','不可见正文','不可见正文',1,1,'2026-10-14 09:00:00')");
 
         MvcResult result = mvc.perform(get("/feed.xml")).andExpect(status().isOk())
                 .andExpect(content().contentTypeCompatibleWith("application/rss+xml"))
@@ -239,7 +292,7 @@ class DiscoveryControllerTest {
      */
     @Test void atomFeedCarriesSanitizedHtmlAndKeepsCodeSpanLiterals() throws Exception {
         jdbc.update("INSERT INTO blog_post(id,user_id,title,content,status,is_deleted,create_time) "
-                        + "VALUES(991005,1,'脚本文章',?,1,0,TIMESTAMP '2026-10-15 09:00:00')",
+                        + "VALUES(991005,1,'脚本文章',?,1,0,'2026-10-15 09:00:00')",
                 "A & B\n\n<script>alert(1)</script>\n\n行内 `<script>guard()</script>` 示例\n");
 
         MvcResult result = mvc.perform(get("/atom.xml")).andExpect(status().isOk())

@@ -9,6 +9,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.BeanCreationException;
 import org.springframework.boot.env.YamlPropertySourceLoader;
 import org.springframework.context.annotation.AnnotationConfigApplicationContext;
+import org.springframework.core.env.SystemEnvironmentPropertySource;
 import org.springframework.core.io.FileSystemResource;
 import org.springframework.mock.env.MockEnvironment;
 
@@ -16,6 +17,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.DriverManager;
+import java.util.Map;
 import java.util.Properties;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -64,7 +66,7 @@ class EnvValidationConfigTest {
         new YamlPropertySourceLoader().load("runtime", new FileSystemResource("src/main/resources/application.yml"))
                 .forEach(source -> runtime.getPropertySources().addLast(source));
         secrets.configureJwt(runtime);
-        new EnvValidationConfig(runtime);
+        EnvValidationConfig.validateOverrides(runtime);
         String key = runtime.getRequiredProperty("jwt.secret");
         assertThat(key).matches("[0-9a-f]{64}").isEqualTo(runtime.getProperty("app.visitor-hash-secret"));
         MockEnvironment restart = new MockEnvironment().withProperty("JWT_SECRET", "");
@@ -85,7 +87,7 @@ class EnvValidationConfigTest {
 
     @Test
     void twoCredentialsAreEnoughForSqlite() {
-        new EnvValidationConfig(env);
+        EnvValidationConfig.validateOverrides(env);
         assertThat(env.getProperty("DB_TYPE")).isEqualTo("sqlite");
         assertThat(env.getProperty("jwt.expiration", Long.class)).isEqualTo(86400000L);
         assertThat(env.getProperty("jwt.refresh-expiration", Long.class)).isEqualTo(604800000L);
@@ -95,19 +97,89 @@ class EnvValidationConfigTest {
     @ValueSource(strings = {"JWT_SECRET", "ADMIN_PASSWORD", "JWT_EXPIRATION", "JWT_REFRESH_EXPIRATION"})
     void rejectsInvalidOverrides(String key) {
         env.setProperty(key, "0");
-        assertThatThrownBy(() -> new EnvValidationConfig(env))
+        assertThatThrownBy(() -> EnvValidationConfig.validateOverrides(env))
                 .isInstanceOf(IllegalStateException.class).hasMessageContaining(key);
     }
 
     @Test
     void mysqlStillRequiresExplicitConnectionSettings() {
         env.setProperty("DB_TYPE", "mysql");
-        assertThatThrownBy(() -> new EnvValidationConfig(env))
+        assertThatThrownBy(() -> EnvValidationConfig.validateOverrides(env))
                 .hasMessageContainingAll("DB_HOST", "DB_PORT", "DB_NAME", "DB_USERNAME", "DB_PASSWORD");
         env.withProperty("DB_HOST", "localhost").withProperty("DB_PORT", "3306")
                 .withProperty("DB_NAME", "blog").withProperty("DB_USERNAME", "author")
                 .withProperty("DB_PASSWORD", "test-pass");
-        new EnvValidationConfig(env);
+        EnvValidationConfig.validateOverrides(env);
+    }
+
+    @Test
+    void wrongRuntimeValuesFailTogetherBeforeKeysOrDatabaseAreCreated(@TempDir Path directory) {
+        env.withProperty("JWT_SECRET", "")
+                .withProperty("JWT_EXPIRATION", "invalid-test-value")
+                .withProperty("JWT_REFRESH_EXPIRATION", "9223372036854775808")
+                .withProperty("DB_URL_SQLITE", "jdbc:sqlite:" + directory.resolve("unused.db"));
+        try (var context = runtimeContext(directory)) {
+            context.register(DatabaseConfig.class);
+            assertThatThrownBy(context::refresh).isInstanceOf(IllegalStateException.class)
+                    .hasMessageContainingAll("JWT_EXPIRATION", "JWT_REFRESH_EXPIRATION")
+                    .hasMessageNotContaining("invalid-test-value")
+                    .hasNoCause();
+        }
+        assertThat(directory).isEmptyDirectory();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"0", "-1", "65536", "invalid-port", "999999999999999999999"})
+    void checksPortOnlyWhenUsingMysql(String port) {
+        env.setProperty("DB_PORT", port);
+        EnvValidationConfig.validateOverrides(env);
+        env.setProperty("DB_TYPE", "mysql");
+        assertThatThrownBy(() -> EnvValidationConfig.validateOverrides(env))
+                .hasMessageContaining("DB_PORT").hasNoCause();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"sqlite", "mysql"})
+    void composeBlankOverridesShareOnePersistentKeyAcrossRestarts(String db, @TempDir Path directory) {
+        // 不能只用 MockEnvironment.withProperty：真实系统环境把 JWT_SECRET 同时映射到 jwt.secret。
+        env.getPropertySources().addFirst(new SystemEnvironmentPropertySource("compose",
+                Map.of("JWT_SECRET", "", "ADMIN_PASSWORD", "")));
+        assertThat(env.getProperty("jwt.secret")).isEmpty();
+        env.withProperty("DB_TYPE", db)
+                .withProperty("DB_HOST", "db").withProperty("DB_PORT", "3306")
+                .withProperty("DB_NAME", "blog").withProperty("DB_USERNAME", "author")
+                .withProperty("DB_PASSWORD", "test-only-password");
+        String first;
+        try (var context = runtimeContext(directory)) {
+            context.refresh();
+            first = env.getRequiredProperty("jwt.secret");
+            assertThat(first).matches("[0-9a-f]{64}").isEqualTo(env.getProperty("app.visitor-hash-secret"));
+        }
+        env.getPropertySources().remove("selfblogLocalKey");
+        try (var context = runtimeContext(directory)) {
+            context.refresh();
+            assertThat(env.getProperty("jwt.secret")).isEqualTo(first);
+        }
+    }
+
+    @Test
+    void testProfileCanSupplyIndependentCredentialsWithoutStorage(@TempDir Path directory) {
+        env.withProperty("env.validation.enabled", "false")
+                .withProperty("JWT_SECRET", "")
+                .withProperty("jwt.secret", "test-fixture");
+        try (var context = runtimeContext(directory)) {
+            context.refresh();
+            assertThat(env.getProperty("jwt.secret")).isEqualTo("test-fixture");
+        }
+        assertThat(directory).isEmptyDirectory();
+    }
+
+    private AnnotationConfigApplicationContext runtimeContext(Path directory) {
+        var context = new AnnotationConfigApplicationContext();
+        context.setEnvironment(env);
+        context.registerBean(LocalSecrets.class, () -> new LocalSecrets(directory));
+        context.register(EnvValidationConfig.class);
+        return context;
     }
 
     @Test

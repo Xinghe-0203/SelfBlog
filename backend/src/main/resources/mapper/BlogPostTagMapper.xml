@@ -56,4 +56,33 @@
         GROUP BY pt.tag_id
     </select>
 
+    <!-- 主查询先分页，再加载这一页的标签；不能把多对多 JOIN 混进文章计数与分页。 -->
+    <select id="selectTagsForPosts" resultType="com.selfblog.dto.post.PostTagRow">
+        SELECT pt.post_id AS postId, pt.tag_id AS tagId, t.name
+        FROM blog_post_tag pt
+        JOIN blog_tag t ON t.id = pt.tag_id AND t.is_deleted = 0
+        WHERE pt.is_deleted = 0 AND pt.post_id IN
+        <foreach collection="postIds" item="postId" open="(" separator="," close=")">
+            #{postId}
+        </foreach>
+        ORDER BY pt.post_id, pt.tag_id
+    </select>
+
+    <!-- 仅在窄列上聚合排序；外层回表最多 maxResults 行。两次排序确保各数据库返回顺序一致。 -->
+    <select id="selectRelatedPosts" resultType="com.selfblog.entity.BlogPost">
+        SELECT p.id, p.title, p.summary, p.cover_url, p.create_time
+        FROM (
+            SELECT candidate.post_id, COUNT(*) AS overlap_count
+            FROM blog_post_tag src
+            JOIN blog_tag t ON t.id = src.tag_id AND t.is_deleted = 0
+            JOIN blog_post_tag candidate ON candidate.tag_id = src.tag_id AND candidate.is_deleted = 0
+            JOIN blog_post pub ON pub.id = candidate.post_id AND pub.status = 1 AND pub.is_deleted = 0
+            WHERE src.post_id = #{postId} AND src.is_deleted = 0 AND candidate.post_id &lt;&gt; #{postId}
+            GROUP BY candidate.post_id
+            ORDER BY COUNT(*) DESC, candidate.post_id DESC
+            LIMIT #{maxResults}
+        ) ranked
+        JOIN blog_post p ON p.id = ranked.post_id
+        ORDER BY ranked.overlap_count DESC, p.id DESC
+    </select>
 </mapper>

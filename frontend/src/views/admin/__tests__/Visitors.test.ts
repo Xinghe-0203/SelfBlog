@@ -70,3 +70,54 @@ describe('visitor sources panel', () => {
     expect(wrapper.find('[data-sources]').exists()).toBe(false)
   })
 })
+
+describe('访客分页', () => {
+  it('翻页只加载记录，手动刷新才更新汇总', async () => {
+    const wrapper = await setup([])
+    const row = {
+      id: 1,
+      visitor: 'visitor',
+      network: 'network',
+      userAgent: 'browser',
+      path: '/first',
+      time: '2026-11-11 12:00:00'
+    }
+    const records = vi.mocked(siteApi.getVisitorRecords)
+    records
+      .mockResolvedValueOnce(
+        response({ records: [row], total: 21, size: 20, current: 1, pages: 2 })
+      )
+      .mockResolvedValueOnce(
+        response({
+          records: [{ ...row, id: 2, path: '/second' }],
+          total: 21,
+          size: 20,
+          current: 2,
+          pages: 2
+        })
+      )
+    await wrapper.get('.refresh').trigger('click')
+    await flushPromises()
+    expect(siteApi.getVisitorSummary).toHaveBeenCalledTimes(2)
+    await wrapper.get('.pagination button:last-child').trigger('click')
+    await flushPromises()
+    expect(siteApi.getVisitorSummary).toHaveBeenCalledTimes(2)
+    expect(records).toHaveBeenLastCalledWith({ pageNum: 2, pageSize: 20 })
+    expect(wrapper.get('.path').text()).toBe('/second')
+  })
+
+  it('记录请求失败仍展示新汇总，重试成功清除提示', async () => {
+    const wrapper = await setup([])
+    vi.mocked(siteApi.getVisitorSummary).mockResolvedValueOnce(
+      response(summaryWithSources([{ host: 'updated.example', views: 2 }]))
+    )
+    vi.mocked(siteApi.getVisitorRecords).mockRejectedValueOnce(new Error('offline'))
+    await wrapper.get('.refresh').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[role="alert"]').text()).toContain('访客记录')
+    expect(wrapper.get('[data-sources]').text()).toContain('updated.example')
+    await wrapper.get('.refresh').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+  })
+})

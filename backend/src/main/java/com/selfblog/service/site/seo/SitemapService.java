@@ -52,9 +52,9 @@ public class SitemapService {
     public String index(String base) {
         List<String> parts = new ArrayList<>();
         if (!siteEntries().isEmpty()) parts.add(part("site", 1));
-        long postCount = posts.count(new LambdaQueryWrapper<BlogPost>().eq(BlogPost::getStatus, 1));
+        long postCount = postCount();
         for (int part = 1; part <= shardCount(postCount); part++) parts.add(part("posts", part));
-        long tagCount = tags.count(null);
+        long tagCount = tagCount();
         for (int part = 1; part <= shardCount(tagCount); part++) parts.add(part("tags", part));
         if (!customPages().isEmpty()) parts.add(part("pages", 1));
         if (parts.size() > MAX_INDEX_ENTRIES) throw new BusinessException(500, "站点地图分片数量超出协议上限");
@@ -79,7 +79,7 @@ public class SitemapService {
                 yield customPages();
             }
             case "posts" -> {
-                long count = posts.count(new LambdaQueryWrapper<BlogPost>().eq(BlogPost::getStatus, 1));
+                long count = postCount();
                 if (part < 1 || part > shardCount(count)) yield null;
                 List<Url> list = new ArrayList<>();
                 for (BlogPost post : posts.getPublishedMetadata(part, SHARD_SIZE).getRecords()) {
@@ -88,7 +88,7 @@ public class SitemapService {
                 yield list;
             }
             case "tags" -> {
-                long count = tags.count(null);
+                long count = tagCount();
                 if (part < 1 || part > shardCount(count)) yield null;
                 List<BlogTag> records = tags.page(new Page<>(part, SHARD_SIZE),
                         new LambdaQueryWrapper<BlogTag>().orderByAsc(BlogTag::getId)).getRecords();
@@ -148,6 +148,16 @@ public class SitemapService {
     }
 
     // ------------------------------------------------------------------
+
+    // 详情模板的 noindex 同时约束索引和直接访问分片；不影响阅读页或导航。
+    private long postCount() {
+        return indexable(pages.getPublished("post"))
+                ? posts.count(new LambdaQueryWrapper<BlogPost>().eq(BlogPost::getStatus, 1)) : 0;
+    }
+
+    private long tagCount() {
+        return indexable(pages.getPublished("tag")) ? tags.count(null) : 0;
+    }
 
     /** 首页/归档/关于/相册：遵循各页面已发布配置的 indexable。 */
     List<Url> siteEntries() {

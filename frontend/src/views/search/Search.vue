@@ -4,7 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { postApi } from '@/api/post'
 import ArticleList from '@/components/post/ArticleList.vue'
 import Icon from '@/components/common/Icon.vue'
-import type { Post } from '@/types'
+import { useArticlePages } from '@/composables/useArticlePages'
 import PageFrame from '@/components/pages/PageFrame.vue'
 import { usePageConfig } from '@/composables/usePageConfig'
 import { usePageSeo } from '@/composables/usePageSeo'
@@ -24,14 +24,17 @@ const router = useRouter()
 const query = ref(String(route.query.q || ''))
 /** 搜索输入框：挂载后把光标放进这里，快捷键直达搜索页时可以直接开打。 */
 const searchInput = ref<HTMLInputElement | null>(null)
-const results = ref<Post[]>([])
-const loading = ref(false)
-const error = ref('')
-const currentPage = ref(1)
-const totalPages = ref(1)
-const totalResults = ref(0)
+const {
+  posts: results,
+  loading,
+  error,
+  currentPage,
+  totalPages,
+  total: totalResults,
+  load,
+  reset
+} = useArticlePages()
 const pageSize = 12
-const beginSearchRequest = useLatestRequest().begin
 
 // —— 关键词联想（typeahead）——
 const SUGGEST_DEBOUNCE_MS = 300
@@ -72,10 +75,8 @@ const fetchSuggestions = async (keyword: string) => {
 }
 
 watch(query, (keyword) => {
-  if (suggestTimer) {
-    clearTimeout(suggestTimer)
-    suggestTimer = undefined
-  }
+  // 输入一变就使旧请求过期，不等下一轮 300ms 防抖结束。
+  closeSuggestions()
   if (suppressNextSuggest) {
     suppressNextSuggest = false
     return
@@ -83,7 +84,6 @@ watch(query, (keyword) => {
   const normalized = keyword.trim()
   if (!normalized) {
     suggestions.value = []
-    closeSuggestions()
     return
   }
   suggestTimer = setTimeout(() => {
@@ -93,8 +93,10 @@ watch(query, (keyword) => {
 })
 
 const onSearchKeydown = (event: KeyboardEvent) => {
+  // 选字时方向键与 Enter 由输入法处理，不能误选搜索建议。
+  if (event.isComposing || event.keyCode === 229) return
   if (event.key === 'Escape') {
-    if (suggestOpen.value) closeSuggestions()
+    closeSuggestions()
     return
   }
   if (!suggestOpen.value || !suggestions.value.length) return
@@ -105,7 +107,7 @@ const onSearchKeydown = (event: KeyboardEvent) => {
   } else if (event.key === 'ArrowUp') {
     event.preventDefault()
     activeSuggestion.value =
-      (activeSuggestion.value - 1 + suggestions.value.length) % suggestions.value.length
+      activeSuggestion.value <= 0 ? suggestions.value.length - 1 : activeSuggestion.value - 1
   } else if (event.key === 'Enter' && activeSuggestion.value >= 0) {
     // 有高亮联想项时 Enter 选用它；否则不拦截，走表单原生提交（submitSearch）
     event.preventDefault()
@@ -125,47 +127,22 @@ const chooseSuggestion = (index: number) => {
   submitSearch()
 }
 
-onBeforeUnmount(() => {
-  if (suggestTimer) clearTimeout(suggestTimer)
-})
+onBeforeUnmount(closeSuggestions)
 
-const search = async (keyword: string, page = 1) => {
+function search(keyword: string, page = 1) {
   const normalizedKeyword = keyword.trim()
-  if (!normalizedKeyword) {
-    results.value = []
-    totalResults.value = 0
-    return
-  }
-
-  // 翻页/改词都会并发发请求：先发后到的旧响应不许覆盖新结果。
-  const isLatest = beginSearchRequest()
-  loading.value = true
-  error.value = ''
-  currentPage.value = page
-  try {
-    const response = await postApi.advancedSearch({
-      keyword: normalizedKeyword,
-      pageNum: page,
-      pageSize
-    })
-    if (!isLatest()) return
-    const data = response.data || {}
-    results.value = data.records || []
-    totalPages.value = Math.max(1, data.pages || 1)
-    totalResults.value = data.total || 0
-  } catch {
-    if (!isLatest()) return
-    results.value = []
-    totalResults.value = 0
-    error.value = '搜索暂时不可用，请稍后重试。'
-  } finally {
-    if (isLatest()) loading.value = false
-  }
+  if (!normalizedKeyword) return reset()
+  return load(
+    page,
+    (pageNum) => postApi.advancedSearch({ keyword: normalizedKeyword, pageNum, pageSize }),
+    { failure: '搜索暂时不可用，请稍后重试。' }
+  )
 }
 
 const submitSearch = () => {
   const keyword = query.value.trim()
   if (!keyword) return
+  closeSuggestions()
   if (String(route.query.q || '') === keyword) {
     search(keyword)
   } else {
@@ -182,13 +159,18 @@ const changePage = (page: number) => {
 watch(
   () => route.query.q,
   (value) => {
-    query.value = String(value || '')
-    search(query.value)
-  }
+    closeSuggestions()
+    const keyword = String(value || '')
+    if (keyword !== query.value) {
+      suppressNextSuggest = true
+      query.value = keyword
+    }
+    void search(keyword)
+  },
+  { immediate: true }
 )
 
 onMounted(() => {
-  if (route.query.q) search(String(route.query.q))
   // 文档类站点的惯例：Ctrl/Cmd+K 或 `/` 直达搜索页后，光标应该已经在输入框里。
   // nextTick 等 PageFrame 渲染完再聚焦，jsdom 与真实浏览器下行为一致。
   void nextTick(() => searchInput.value?.focus())
@@ -255,7 +237,7 @@ onMounted(() => {
       </button>
     </form>
 
-    <section v-if="route.query.q" class="search-results" aria-live="polite">
+    <section v-if="String(route.query.q || '').trim()" class="search-results" aria-live="polite">
       <div class="results-heading">
         <h2>搜索结果</h2>
         <span v-if="showModule('count') && !loading && !error">{{ totalResults }} 篇文章</span>

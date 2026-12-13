@@ -36,6 +36,11 @@ progress.md
 **/target
 **/dist
 **/.vercel
+**/.tmp*
+**/.audit
+backend/data
+backend/logs
+backend/src/test
 # 预构建 JAR 只供直接运行使用；镜像自己会从源码构建，无需把 68 MB 产物塞进上下文
 release/
 

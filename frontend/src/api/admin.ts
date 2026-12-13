@@ -35,7 +35,7 @@ export const adminApi = {
   deletePost(postId: number | string): Promise<ApiResponse> {
     return api
       .delete<unknown, ApiResponse>(`/admin/post/${postId}`)
-      .finally(() => invalidateApiCache('post:'))
+      .finally(() => invalidateApiCache('post:', 'tag:'))
   },
 
   /**
@@ -66,7 +66,7 @@ export const adminApi = {
   restoreFromTrash(postId: number | string): Promise<ApiResponse> {
     return api
       .put<unknown, ApiResponse>(`/admin/post/trash/${postId}/restore`)
-      .finally(() => invalidateApiCache('post:'))
+      .finally(() => invalidateApiCache('post:', 'tag:'))
   },
 
   /**
@@ -84,14 +84,20 @@ export const adminApi = {
   },
 
   createTag(data: CreateTagRequest): Promise<ApiResponse<Tag>> {
-    return api.post('/admin/tag', data)
+    return api
+      .post<unknown, ApiResponse<Tag>>('/admin/tag', data)
+      .finally(() => invalidateApiCache('tag:', 'post:list'))
   },
 
   updateTag(id: number | string, data: UpdateTagRequest): Promise<ApiResponse<Tag>> {
-    return api.put(`/admin/tag/${id}`, data)
+    return api
+      .put<unknown, ApiResponse<Tag>>(`/admin/tag/${id}`, data)
+      .finally(() => invalidateApiCache('tag:', 'post:list'))
   },
 
   deleteTag(id: number | string): Promise<ApiResponse> {
-    return api.delete(`/admin/tag/${id}`)
+    return api
+      .delete<unknown, ApiResponse>(`/admin/tag/${id}`)
+      .finally(() => invalidateApiCache('tag:', 'post:list'))
   }
 }

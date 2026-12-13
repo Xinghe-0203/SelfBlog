@@ -49,7 +49,7 @@ class SeoMetadataServiceTest {
         jdbc.update("DELETE FROM blog_post WHERE id = ?", POST_ID);
         jdbc.update("INSERT INTO blog_post (id, user_id, title, summary, content, category, cover_url, status, "
                         + "create_time, update_time, is_deleted) VALUES (?, 1, ?, ?, ?, ?, ?, 1, "
-                        + "TIMESTAMP '2026-10-15 10:00:00', TIMESTAMP '2026-10-15 10:00:00', 0)",
+                        + "'2026-10-15 10:00:00', '2026-10-15 10:00:00', 0)",
                 POST_ID, "手工 SEO 测试文章", "文章摘要", "正文内容", "后端", "/uploads/cover.jpg");
     }
 

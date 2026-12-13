@@ -90,6 +90,144 @@ describe('Settings brand asset fields', () => {
     })
   })
 
+  it('blocks both save buttons and form submission after a failed read', async () => {
+    getSettings.mockRejectedValueOnce(new Error('offline'))
+    const wrapper = await mountSettings()
+    expect(wrapper.get('[role="alert"]').text()).toContain('无法加载')
+    expect(wrapper.findAll('.save-button').map((button) => button.attributes('disabled'))).toEqual([
+      '',
+      ''
+    ])
+    await wrapper.get('form').trigger('submit')
+    expect(updateSettings).not.toHaveBeenCalled()
+  })
+
+  it('keeps edits made during a save, blocks duplicate requests and reports only the saved snapshot', async () => {
+    const wrapper = await mountSettings()
+    const store = useSiteStore()
+    let finish!: (value: unknown) => void
+    updateSettings.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve
+      })
+    )
+    const title = wrapper.get<HTMLInputElement>('[data-panel="profile"] input')
+    await title.setValue('已提交')
+    await wrapper.get('form').trigger('submit')
+    await wrapper.get('form').trigger('submit')
+    expect(updateSettings).toHaveBeenCalledTimes(1)
+    await title.setValue('仍在编辑')
+    finish({ data: { ...store.settings, siteTitle: '已提交' } })
+    await flushPromises()
+    expect(store.settings.siteTitle).toBe('已提交')
+    expect(title.element.value).toBe('仍在编辑')
+    expect(wrapper.text()).not.toContain('设置已保存')
+    await title.setValue('已提交')
+    expect(wrapper.text()).toContain('设置已保存')
+    await title.setValue('下一次修改')
+    expect(wrapper.text()).not.toContain('设置已保存')
+  })
+
+  it('previews liquid glass locally and submits only after explicit save', async () => {
+    const store = useSiteStore()
+    const identity = { siteTitle: '风景日记', themePrimaryColor: '#339966', radiusScale: 'soft' }
+    getSettings.mockResolvedValueOnce({ data: { ...store.settings, ...identity } })
+    const wrapper = await mountSettings()
+    const sample = wrapper.get<HTMLElement>('[data-preview="glass"]')
+    const field = (key: string) => wrapper.get<HTMLInputElement>(`[data-setting="${key}"]`)
+    expect(field('glassStyle').element.value).toBe('classic')
+    expect(field('glassHighlight').element.disabled).toBe(true)
+    await wrapper.get('[data-glass-preset="apple"]').trigger('click')
+    expect(sample.classes()).toContain('liquid')
+    expect(sample.text()).toContain(identity.siteTitle)
+    expect(sample.element.style.getPropertyValue('--studio-filter')).toBe(
+      'blur(24px) saturate(145%)'
+    )
+    expect(sample.element.style.getPropertyValue('--studio-opacity')).toBe('76%')
+    expect(sample.element.style.getPropertyValue('--studio-card-radius')).toBe('24px')
+    await wrapper.get('[aria-label="预览尺寸"] button:last-child').trigger('click')
+    expect(sample.classes()).toContain('mobile')
+    await field('glassHighlight').setValue('0')
+    await field('glassSaturation').setValue('180')
+    await field('glassCornerRadius').setValue('40')
+    expect(sample.element.style.getPropertyValue('--studio-highlight')).toBe('0%')
+    expect(store.settings.glassStyle).toBe('classic')
+    expect(updateSettings).not.toHaveBeenCalled()
+    const saved = {
+      ...identity,
+      glassStyle: 'liquid',
+      glassHighlight: '0',
+      glassSaturation: '180',
+      glassCornerRadius: '40',
+      surfaceBlur: '24',
+      surfaceOpacity: '76'
+    }
+    updateSettings.mockResolvedValueOnce({ data: { ...store.settings, ...saved } })
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(updateSettings).toHaveBeenCalledTimes(1)
+    expect(updateSettings.mock.calls[0]?.[0]).toMatchObject(saved)
+    expect(store.settings).toMatchObject(saved)
+  })
+
+  it('keeps auto radius separate from the 6–40px range and resets only glass settings', async () => {
+    const store = useSiteStore()
+    const wrapper = await mountSettings()
+    const field = (key: string) => wrapper.get<HTMLInputElement>(`[data-setting="${key}"]`)
+    await field('radiusScale').setValue('soft')
+    await wrapper.get('[data-glass-preset="apple"]').trigger('click')
+    const radius = field('glassCornerRadius').element
+    expect([radius.min, radius.max]).toEqual(['6', '40'])
+    await wrapper.get('[data-action="auto-radius"]').setValue(true)
+    expect(radius.disabled).toBe(true)
+    expect(radius.getAttribute('aria-valuetext')).toBe('随主题')
+    await wrapper.get('[data-action="reset-glass"]').trigger('click')
+    expect(field('glassStyle').element.value).toBe('classic')
+    expect(updateSettings).not.toHaveBeenCalled()
+    const reset = {
+      radiusScale: 'soft',
+      glassStyle: 'classic',
+      glassHighlight: '38',
+      glassSaturation: '135',
+      glassCornerRadius: '0',
+      surfaceBlur: '12',
+      surfaceOpacity: '88'
+    }
+    updateSettings.mockResolvedValueOnce({ data: { ...store.settings, ...reset } })
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(updateSettings.mock.calls[0]?.[0]).toMatchObject(reset)
+  })
+
+  it('disables glass controls without erasing saved liquid settings when glass is off', async () => {
+    getSettings.mockResolvedValueOnce({
+      data: {
+        ...useSiteStore().settings,
+        glassMode: 'off',
+        glassStyle: 'liquid',
+        glassCornerRadius: '6',
+        glassHighlight: '77'
+      }
+    })
+    const wrapper = await mountSettings()
+    const sample = wrapper.get<HTMLElement>('[data-preview="glass"]')
+    const controls = wrapper.findAll(
+      '[data-glass-studio] [data-setting], [data-glass-preset], [data-action="reset-glass"], [data-action="auto-radius"]'
+    )
+    expect(controls.every((node) => node.attributes('disabled') !== undefined)).toBe(true)
+    expect(sample.element.style.getPropertyValue('--studio-opacity')).toBe('100%')
+    expect(sample.element.style.getPropertyValue('--studio-card-radius')).toBe('6px')
+    expect(wrapper.get('.bg-preview-card').attributes('style')).toContain('backdrop-filter: none')
+    await wrapper.get('[data-setting="glassMode"]').setValue(true)
+    expect(controls.every((node) => node.attributes('disabled') === undefined)).toBe(true)
+    expect(sample.element.style.getPropertyValue('--studio-highlight')).toBe('77%')
+    await wrapper.get('[data-setting="glassStyle"]').setValue('classic')
+    expect(sample.classes()).not.toContain('liquid')
+    expect(wrapper.get('[data-setting="glassCornerRadius"]').attributes('disabled')).toBeUndefined()
+    expect(sample.element.style.getPropertyValue('--studio-card-radius')).toBe('6px')
+    expect(updateSettings).not.toHaveBeenCalled()
+  })
+
   it('binds all four asset fields to the loaded settings', async () => {
     getSettings.mockResolvedValue({
       code: 200,

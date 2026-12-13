@@ -5,7 +5,6 @@ import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.selfblog.common.exception.BusinessException;
-import com.selfblog.config.cache.CaffeineCacheConfig;
 import com.selfblog.entity.BlogFollow;
 import com.selfblog.entity.SysUser;
 import com.selfblog.event.FollowCreatedEvent;
@@ -17,7 +16,6 @@ import com.selfblog.vo.social.FollowStatusVO;
 import com.selfblog.vo.user.UserVO;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.cache.annotation.Cacheable;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Service;
@@ -224,18 +222,15 @@ public class FollowServiceImpl extends ServiceImpl<BlogFollowMapper, BlogFollow>
     }
 
     @Override
-    @Cacheable(value = CaffeineCacheConfig.STATUS_CACHE, key = "#currentUserId + ':' + #targetUserId")
     @Transactional(readOnly = true)
     public boolean isFollowing(Long targetUserId, Long currentUserId) {
         if (currentUserId == null || targetUserId == null) {
             return false;
         }
-        LambdaQueryWrapper<BlogFollow> wrapper = new LambdaQueryWrapper<>();
-        wrapper.eq(BlogFollow::getFollowerId, currentUserId)
-              .eq(BlogFollow::getFollowingId, targetUserId)
-              .ne(BlogFollow::getIsDeleted, 1)
-              .last("LIMIT 1");
-        return this.getOne(wrapper) != null;
+        // 唯一键最多匹配一行；直接查询，避免把事务内的关注状态缓存到取消或回滚之后。
+        return blogFollowMapper.exists(new LambdaQueryWrapper<BlogFollow>()
+                .eq(BlogFollow::getFollowerId, currentUserId)
+                .eq(BlogFollow::getFollowingId, targetUserId));
     }
 
     @Override

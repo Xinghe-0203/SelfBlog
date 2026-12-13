@@ -65,18 +65,25 @@
         SELECT COALESCE(SUM(view_count), 0) FROM blog_post WHERE is_deleted = 0 AND status = 1
     </select>
 
-    <!-- ==================== 回收站 ====================
-         BlogPost 带 @TableLogic，BaseMapper 会自动追加 is_deleted = 0；
-         下面这些语句专门处理「已删除」的行，所以每条都显式写 is_deleted 条件。
-         全部是无 databaseId 的可移植语句：三种数据库共用一份。 -->
-
-    <select id="selectIncludingDeleted" resultType="com.selfblog.entity.BlogPost">
-        SELECT id, user_id, title, summary, cover_url, content, topic_ids, category, view_count, like_count,
-               comment_count, collect_count, share_count, status, reviewer_id, review_time, reject_reason,
-               pinned_at, scheduled_at, create_time, update_time, is_deleted
-        FROM blog_post WHERE id = #{id}
+    <!-- 状态相同的两次编辑也需要串行：后者应从前者提交的文章和标签计算话题差量和修订。 -->
+    <sql id="mutationColumns">
+        id, user_id, title, summary, cover_url, content, topic_ids, category, view_count, like_count,
+        comment_count, collect_count, share_count, status, reviewer_id, review_time, reject_reason,
+        pinned_at, scheduled_at, create_time, update_time, is_deleted
+    </sql>
+    <select id="selectForMutation" resultType="com.selfblog.entity.BlogPost" useCache="false" flushCache="true">
+        SELECT <include refid="mutationColumns"/>
+        FROM blog_post WHERE id = #{id} AND is_deleted = #{deleted} FOR UPDATE
+    </select>
+    <!-- SQLite 没有 FOR UPDATE。首条语句直接取得写锁，避免 WAL 的旧读快照升级为写时 SQLITE_BUSY_SNAPSHOT。
+         保持列值不变；RETURNING 由项目自带的 SQLite 3.46 支持。 -->
+    <select id="selectForMutation" databaseId="sqlite" resultType="com.selfblog.entity.BlogPost"
+            affectData="true" useCache="false" flushCache="true">
+        UPDATE blog_post SET status = status WHERE id = #{id} AND is_deleted = #{deleted}
+        RETURNING <include refid="mutationColumns"/>
     </select>
 
+    <!-- 回收站：手写语句显式指定逻辑删除条件。 -->
     <update id="restoreFromTrash">
         UPDATE blog_post
         SET is_deleted = 0, pinned_at = NULL, update_time = #{restoreTime}

@@ -29,14 +29,7 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-/**
- * 相册列表页的 N+1 修复回归：{@code getPublicAlbums}/{@code getAdminAlbums} 原先在
- * {@code toAlbumView} 里对每个相册各查一次照片（只为算 photoCount + 封面）。
- * 修复后用一条 {@code album_id IN (...) + ORDER BY sort_order, create_time} 的批量
- * 查询在内存分组。本测试证明分组结果与旧的逐相册计算逐一相同：
- * 相同的 photoCount、相同的「封面 = 命中 coverPhotoId 否则取第一张」规则、
- * 空相册为 0 张且无封面。
- */
+/** 公开列表仅查摘要；管理端需要照片明细，仍然一次性批量加载。 */
 @DisplayName("PhotoAlbumServiceImpl（列表页批量照片加载）")
 class PhotoAlbumServiceImplBatchTest {
 
@@ -64,8 +57,8 @@ class PhotoAlbumServiceImplBatchTest {
         service = new PhotoAlbumServiceImpl(albumMapper, photoMapper, new BCryptPasswordEncoder());
     }
 
-    private static PhotoAlbum album(long id, Long coverPhotoId, int sortOrder, int isPrivate) {
-        PhotoAlbum album = new PhotoAlbum();
+    private static PhotoAlbumMapper.Summary album(long id, Long coverPhotoId, int sortOrder, int isPrivate) {
+        PhotoAlbumMapper.Summary album = new PhotoAlbumMapper.Summary();
         album.setId(id);
         album.setTitle("相册" + id);
         album.setIsPrivate(isPrivate);
@@ -89,38 +82,29 @@ class PhotoAlbumServiceImplBatchTest {
     }
 
     @Test
-    @DisplayName("三个相册只发一次照片查询，且 photoCount/封面与逐相册计算完全一致")
-    void oneQueryForAllAlbumsWithIdenticalCountsAndCovers() {
-        PhotoAlbum covered = album(1L, 3L, 0, 0);      // 封面指向非首张照片
-        PhotoAlbum firstWins = album(2L, null, 1, 0);  // 无封面配置 → 取第一张
-        PhotoAlbum empty = album(3L, null, 2, 0);      // 空相册
-        when(albumMapper.selectList(any())).thenReturn(new ArrayList<>(List.of(covered, firstWins, empty)));
-
-        // 批量查询会按 ORDER BY sort_order, create_time 返回；跨相册交错也无妨。
-        // 相册1：p1(sort0) p2(sort1) p3(sort2)；相册2：p5(sort3) p4(sort4)。
-        when(photoMapper.selectList(any())).thenReturn(new ArrayList<>(List.of(
-                photo(1L, 1L, 0), photo(2L, 1L, 1), photo(3L, 1L, 2),
-                photo(5L, 2L, 3), photo(4L, 2L, 4))));
+    @DisplayName("公开列表仅发一次摘要查询，无照片明细；私密相册不能暴露封面")
+    void publicListUsesOnlySummaries() {
+        var covered = album(1L, 3L, 0, 0);
+        covered.setPhotoCount(36);
+        var secret = album(2L, 5L, 1, 1);
+        secret.setPhotoCount(2);
+        var empty = album(3L, null, 2, 0);
+        when(albumMapper.selectPublicSummaries()).thenReturn(List.of(covered, secret, empty));
 
         List<PhotoAlbumVO> albums = service.getPublicAlbums();
 
         assertEquals(3, albums.size());
-        PhotoAlbumVO first = albums.get(0);
-        assertEquals(3, first.getPhotoCount(), "photoCount 必须等于该相册照片数");
-        assertEquals("/api/gallery/photos/3/image", first.getCoverUrl(),
-                "封面必须是命中 coverPhotoId 的那张（p3），而不是第一张");
-        assertEquals(List.of(), first.getPhotos(), "公开列表不内联照片明细");
+        assertEquals(36, albums.get(0).getPhotoCount());
+        assertEquals("/api/gallery/photos/3/image", albums.get(0).getCoverUrl());
+        assertEquals(2, albums.get(1).getPhotoCount());
+        assertTrue(albums.get(1).isLocked());
+        assertNull(albums.get(1).getCoverUrl());
+        assertEquals(0, albums.get(2).getPhotoCount());
+        assertNull(albums.get(2).getCoverUrl());
+        assertTrue(albums.stream().allMatch(item -> item.getPhotos().isEmpty()));
 
-        PhotoAlbumVO second = albums.get(1);
-        assertEquals(2, second.getPhotoCount());
-        assertEquals("/api/gallery/photos/5/image", second.getCoverUrl(),
-                "未配置封面时取排序后的第一张（p5 在 p4 之前）");
-
-        PhotoAlbumVO third = albums.get(2);
-        assertEquals(0, third.getPhotoCount(), "空相册照片数为 0");
-        assertNull(third.getCoverUrl(), "空相册没有封面");
-
-        verify(photoMapper, times(1)).selectList(any());
+        verify(albumMapper).selectPublicSummaries();
+        verify(photoMapper, never()).selectList(any());
     }
 
     @Test
@@ -151,9 +135,22 @@ class PhotoAlbumServiceImplBatchTest {
     }
 
     @Test
+    @DisplayName("锁定相册的详情只查数量，不加载任何照片明细")
+    void lockedDetailDoesNotReadPhotoRows() {
+        when(albumMapper.selectById(4L)).thenReturn(album(4L, 8L, 0, 1));
+        when(photoMapper.selectCount(any())).thenReturn(36L);
+        PhotoAlbumVO locked = service.getPublicAlbum(4L, null);
+        assertTrue(locked.isLocked());
+        assertEquals(36, locked.getPhotoCount());
+        assertNull(locked.getCoverUrl());
+        assertTrue(locked.getPhotos().isEmpty());
+        verify(photoMapper, never()).selectList(any());
+    }
+
+    @Test
     @DisplayName("没有任何相册时不再发起照片查询")
     void noAlbumsMeansNoPhotoQuery() {
-        when(albumMapper.selectList(any())).thenReturn(new ArrayList<>());
+        when(albumMapper.selectPublicSummaries()).thenReturn(List.of());
 
         List<PhotoAlbumVO> albums = service.getPublicAlbums();
 

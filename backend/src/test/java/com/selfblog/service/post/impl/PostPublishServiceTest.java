@@ -8,6 +8,7 @@ import com.selfblog.entity.BlogPost;
 import com.selfblog.service.post.BlogPostService;
 import com.selfblog.service.post.PostPublishService;
 import com.selfblog.service.post.PostQueryService;
+import com.selfblog.service.post.PostTrashService;
 import com.selfblog.vo.post.PostListResponse;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -51,6 +52,8 @@ class PostPublishServiceTest {
     private PostQueryService postQueryService;
     @Autowired
     private JdbcTemplate jdbc;
+    @Autowired
+    private PostTrashService postTrashService;
 
     // ------------------------------------------------------------------
     // 置顶
@@ -159,6 +162,41 @@ class PostPublishServiceTest {
     }
 
     @Test
+    @DisplayName("候选扫描后改期：旧批次不抢发；手动发布仍可提前且每个话题只计一次")
+    void postponedCandidateIsSkippedAtWriteTime() {
+        jdbc.update("INSERT INTO blog_topic(id, name, post_count, trending_score) VALUES (?, '改期话题', 0, 0)", TOPIC);
+        LocalDateTime cutoff = LocalDateTime.now();
+        long id = seedScheduledPost("已改期", cutoff.minusHours(1), "[" + TOPIC + "," + TOPIC + "]");
+        List<Long> staleCandidates = List.of(id);
+        postPublishService.schedule(id, cutoff.plusDays(1), AUTHOR, true);
+
+        PostPublishServiceImpl publisher = org.springframework.test.util.AopTestUtils.getUltimateTargetObject(postPublishService);
+        assertEquals(0, publisher.publishDueCandidates(staleCandidates, cutoff));
+        assertEquals(3, jdbc.queryForObject("SELECT status FROM blog_post WHERE id = ?", Integer.class, id));
+        assertEquals(0, jdbc.queryForObject("SELECT post_count FROM blog_topic WHERE id = ?", Integer.class, TOPIC));
+
+        postPublishService.publishNow(id, AUTHOR, true);
+        assertEquals(0, publisher.publishDueCandidates(staleCandidates, cutoff.plusDays(2)));
+        assertEquals(1, jdbc.queryForObject("SELECT post_count FROM blog_topic WHERE id = ?", Integer.class, TOPIC));
+    }
+
+    @Test
+    @DisplayName("旧稿审核上线清空驳回原因；删除、恢复只扣回或加回一次话题数")
+    void approvalAndTrashShareTopicAccounting() {
+        jdbc.update("INSERT INTO blog_topic(id, name, post_count, trending_score) VALUES (?, '待审话题', 0, 0)", TOPIC);
+        long id = seedPost("待审", LocalDateTime.now());
+        jdbc.update("UPDATE blog_post SET status = 0, reject_reason = '旧原因', topic_ids = ? WHERE id = ?",
+                "[" + TOPIC + "," + TOPIC + "]", id);
+        blogPostService.approvePost(id, AUTHOR);
+        assertNull(jdbc.queryForObject("SELECT reject_reason FROM blog_post WHERE id = ?", String.class, id));
+        assertEquals(1, jdbc.queryForObject("SELECT post_count FROM blog_topic WHERE id = ?", Integer.class, TOPIC));
+        blogPostService.deletePost(id, AUTHOR);
+        assertEquals(0, jdbc.queryForObject("SELECT post_count FROM blog_topic WHERE id = ?", Integer.class, TOPIC));
+        postTrashService.restore(id, AUTHOR);
+        assertEquals(1, jdbc.queryForObject("SELECT post_count FROM blog_topic WHERE id = ?", Integer.class, TOPIC));
+    }
+
+    @Test
     @DisplayName("publishNow：不等预定时间立即上线")
     void publishNowPublishesImmediately() {
         long id = seedScheduledPost("想马上发", LocalDateTime.now().plusDays(2), null);
@@ -196,14 +234,15 @@ class PostPublishServiceTest {
         LocalDateTime offsetTime = java.time.OffsetDateTime.parse("2027-06-01T09:00:00+08:00")
                 .atZoneSameInstant(java.time.ZoneId.systemDefault()).toLocalDateTime();
 
-        assertNull(postPublishService.resolveScheduledAt("  "));
-        assertEquals(offsetTime, postPublishService.resolveScheduledAt("2027-06-01T09:00:00+08:00"));
+        PostPublishServiceImpl service = new PostPublishServiceImpl();
+        assertNull(service.resolveScheduledAt("  ", now));
+        assertEquals(offsetTime, service.resolveScheduledAt("2027-06-01T09:00:00+08:00", now));
         assertEquals(LocalDateTime.of(2027, 6, 1, 9, 0, 30),
-                postPublishService.resolveScheduledAt("2027-06-01T09:00:30"));
+                service.resolveScheduledAt("2027-06-01T09:00:30", now));
         assertEquals(LocalDateTime.of(2027, 6, 1, 9, 0),
-                postPublishService.resolveScheduledAt("2027-06-01 09:00"));
+                service.resolveScheduledAt("2027-06-01 09:00", now));
         assertEquals(LocalDateTime.of(2027, 6, 1, 9, 0),
-                new PostPublishServiceImpl().resolveScheduledAt("2027-06-01T09:00", now));
+                service.resolveScheduledAt("2027-06-01T09:00", now));
     }
 
     @Test

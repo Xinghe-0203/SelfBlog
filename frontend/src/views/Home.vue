@@ -10,11 +10,11 @@ import ArticleList from '@/components/post/ArticleList.vue'
 import HomeLandscape from '@/components/pages/HomeLandscape.vue'
 import CountUp from '@/components/common/CountUp.vue'
 import Icon from '@/components/common/Icon.vue'
-import type { Post, TagWithCount } from '@/types'
+import type { TagWithCount } from '@/types'
 import PageFrame from '@/components/pages/PageFrame.vue'
 import { usePageConfig } from '@/composables/usePageConfig'
 import { usePageSeo } from '@/composables/usePageSeo'
-import { useLatestRequest } from '@/composables/useLatestRequest'
+import { useArticlePages } from '@/composables/useArticlePages'
 
 const route = useRoute()
 const router = useRouter()
@@ -44,6 +44,8 @@ const openRandomPost = async () => {
 }
 const siteStore = useSiteStore()
 const { config, text, module: showModule, banner, bannerVars } = usePageConfig('home')
+// 新增入口文字不能留成无名称链接；显式留空的作者简介则可单独隐藏。
+const label = (key: string, fallback: string) => text(key, '').trim() || fallback
 const hasSidebar = computed(
   () => showModule('author') || showModule('tags') || showModule('archiveLink')
 )
@@ -80,16 +82,13 @@ usePageSeo('home', () => ({
   description: text('description', siteStore.settings.siteDescription),
   url: '/'
 }))
-const posts = ref<Post[]>([])
+const { posts, loading, error, total, totalPages, load } = useArticlePages()
 const tags = ref<TagWithCount[]>([])
 const sidebarTags = computed(() => tags.value.slice(0, 12))
-const loading = ref(true)
-const error = ref('')
 const currentPage = computed(() => {
   const page = Number(route.query.page)
   return Number.isSafeInteger(page) && page > 0 ? page : 1
 })
-const totalPages = ref(1)
 /** 全站文章总数（列表接口返回的 total），用于首屏的「文章」统计位。 */
 const postTotal = ref(0)
 /** 仅从按发布时间排序的首页取得最近发布日，翻页或切换排序时保留。 */
@@ -105,7 +104,6 @@ const showCover = computed(
 )
 let heroChosen = false
 const pageSize = 9
-const beginPostsRequest = useLatestRequest().begin
 
 /**
  * 列表排序档位：最新 / 最热 / 精选。
@@ -169,48 +167,36 @@ function onSortKeydown(event: KeyboardEvent): void {
   buttons?.[next]?.focus()
 }
 
-async function fetchPosts(): Promise<void> {
-  // 快速翻页会并发发请求：先发后到的旧响应不许覆盖新一页。
-  const isLatest = beginPostsRequest()
-  loading.value = true
-  error.value = ''
-  try {
-    const response = await postApi.getPostList({
-      pageNum: currentPage.value,
-      pageSize,
-      sort: activeSort.value
-    })
-    if (!isLatest()) return
-    const data = response.data || {}
-    posts.value = data.records || []
-    totalPages.value = Math.max(1, data.pages || 1)
-    postTotal.value = data.total ?? posts.value.length
-    if (currentPage.value === 1 && activeSort.value === 'latest') {
-      // 置顶按置顶时间排。整页都是置顶且还有下一页时，无法确认最近发布日期。
-      const known = posts.value.some((post) => !post.pinnedAt) || totalPages.value === 1
-      latestDate.value = known
-        ? posts.value.reduce((latest, post) => {
-            const date = post.createTime || post.createdAt || ''
-            return date > latest ? date : latest
-          }, '')
-        : ''
-    }
-    // One introduction image per visit; pagination never swaps the hero artwork.
-    if (!heroChosen) {
-      heroCover.value =
-        posts.value
-          .map((post) => getSafeImageUrl(post.coverImage || post.coverUrl, ''))
-          .find(Boolean) || ''
-      heroChosen = true
-    }
-  } catch {
-    if (!isLatest()) return
-    posts.value = []
-    error.value = '文章暂时无法加载，请稍后重试。'
-  } finally {
-    if (isLatest()) loading.value = false
+function fetchPosts() {
+  const sort = activeSort.value
+  return load(currentPage.value, (pageNum) => postApi.getPostList({ pageNum, pageSize, sort }), {
+    failure: '文章暂时无法加载，请稍后重试。',
+    onLoaded: updateIntroduction
+  })
+}
+
+function updateIntroduction() {
+  postTotal.value = total.value
+  if (currentPage.value === 1 && activeSort.value === 'latest') {
+    // 置顶按置顶时间排。整页都是置顶且还有下一页时，无法确认最近发布日期。
+    const known = posts.value.some((post) => !post.pinnedAt) || totalPages.value === 1
+    latestDate.value = known
+      ? posts.value.reduce((latest, post) => {
+          const date = post.createTime || post.createdAt || ''
+          return date > latest ? date : latest
+        }, '')
+      : ''
+  }
+  // One introduction image per visit; pagination never swaps the hero artwork.
+  if (!heroChosen) {
+    heroCover.value =
+      posts.value
+        .map((post) => getSafeImageUrl(post.coverImage || post.coverUrl, ''))
+        .find(Boolean) || ''
+    heroChosen = true
   }
 }
+
 async function fetchTags(): Promise<void> {
   try {
     const { data } = await tagApi.getTagsWithCounts()
@@ -224,11 +210,8 @@ function changePage(page: number): void {
   void router.push({ query: { ...route.query, page: page === 1 ? undefined : String(page) } })
 }
 // 切换排序时 URL 会同时移除页码，合并监听避免按旧排序重复请求第一页。
-watch([currentPage, activeSort], fetchPosts)
-onMounted(() => {
-  void fetchPosts()
-  void fetchTags()
-})
+watch([currentPage, activeSort], fetchPosts, { immediate: true })
+onMounted(fetchTags)
 </script>
 
 <template>
@@ -323,10 +306,14 @@ onMounted(() => {
           <p>{{ error }}</p>
           <button class="btn btn-secondary" type="button" @click="fetchPosts">重新加载</button>
         </div>
+        <div v-else-if="!posts.length && currentPage > 1 && postTotal > 0" class="state-panel">
+          <p>这一页已经没有文章了。</p>
+          <button class="btn btn-secondary" type="button" @click="changePage(1)">返回第一页</button>
+        </div>
         <div v-else-if="!posts.length" class="state-panel">
           <Icon name="file-text" :size="26" />
-          <p>这里还没有发布文章。</p>
-          <router-link to="/about">了解作者</router-link>
+          <p>{{ label('empty', '这里还没有发布文章。') }}</p>
+          <router-link to="/about">{{ label('aboutLabel', '了解作者') }}</router-link>
         </div>
         <template v-else>
           <ArticleList
@@ -366,33 +353,37 @@ onMounted(() => {
               }}</span>
               <div class="author-meta">
                 <h2>{{ siteStore.settings.authorName }}</h2>
-                <p class="author-role">博客作者</p>
+                <p class="author-role">{{ label('authorRole', '博客作者') }}</p>
               </div>
             </div>
-            <p>{{ siteStore.settings.authorBio }}</p>
+            <p v-if="config.text?.authorBio !== ''">
+              {{ text('authorBio', siteStore.settings.authorBio) }}
+            </p>
             <router-link to="/about" class="text-link"
-              >关于作者<Icon name="chevron-right" :size="14"
+              >{{ label('aboutLabel', '关于作者') }}<Icon name="chevron-right" :size="14"
             /></router-link>
           </section>
           <section
             v-else-if="widget === 'tags' && showModule('tags') && tags.length"
             class="sidebar-block"
           >
-            <h2><Icon name="tag" :size="16" />文章标签</h2>
+            <h2><Icon name="tag" :size="16" />{{ label('tagsTitle', '文章标签') }}</h2>
             <div class="sidebar-tags">
               <router-link v-for="tag in sidebarTags" :key="tag.id" :to="`/tag/${tag.id}`">{{
                 tag.name
               }}</router-link>
             </div>
             <router-link to="/tags" class="text-link sidebar-more"
-              >查看全部标签<Icon name="chevron-right" :size="14"
+              >{{ label('allTagsLabel', '查看全部标签') }}<Icon name="chevron-right" :size="14"
             /></router-link>
           </section>
           <router-link
             v-else-if="widget === 'archive' && showModule('archiveLink')"
             to="/archives"
             class="archive-callout"
-            ><Icon name="archive" :size="19" /><span>按时间浏览文章</span
+            ><Icon name="archive" :size="19" /><span>{{
+              label('archiveLabel', '按时间浏览文章')
+            }}</span
             ><Icon name="chevron-right" :size="15"
           /></router-link>
         </template>

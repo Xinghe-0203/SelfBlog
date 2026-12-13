@@ -119,6 +119,24 @@ describe('SEO admin page', () => {
     expect(generateButton?.attributes('disabled')).toBeDefined()
   })
 
+  it('keeps the newer coverage after a slow overview finishes out of order', async () => {
+    let finishOld!: (value: unknown) => void
+    getOverview.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finishOld = resolve
+        })
+    )
+    const wrapper = await setup()
+    await wrapper.get('.page-heading .ghost-button').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('25%')
+    finishOld({ code: 200, message: 'OK', data: { ...OVERVIEW, coveragePercent: 12 } })
+    await flushPromises()
+    expect(wrapper.text()).toContain('25%')
+    expect(wrapper.text()).not.toContain('12%')
+  })
+
   it('keeps only the newest list response when the filters are applied twice', async () => {
     // 用显式 deferred 控制两次请求的完成顺序，避免依赖 microtask 调度。
     const pending: Array<(value: unknown) => void> = []

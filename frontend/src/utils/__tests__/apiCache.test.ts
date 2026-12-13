@@ -48,6 +48,30 @@ describe('cachedGet', () => {
     expect(fetcher).toHaveBeenCalledTimes(1)
   })
 
+  it.each(['prefix', 'all'])('isolates in-flight reads across %s invalidation', async (mode) => {
+    let finishOld!: (value: string) => void
+    let finishNew!: (value: string) => void
+    const old = new Promise<string>((resolve) => {
+      finishOld = resolve
+    })
+    const fresh = new Promise<string>((resolve) => {
+      finishNew = resolve
+    })
+    const fetcher = vi.fn().mockReturnValueOnce(old).mockReturnValueOnce(fresh)
+    const before = cachedGet('post:list', 1000, fetcher)
+    if (mode === 'all') clearApiCache()
+    else invalidateApiCache('post:')
+    const after = cachedGet('post:list', 1000, fetcher)
+    expect(fetcher).toHaveBeenCalledTimes(2)
+    finishOld('stale')
+    expect(await before).toBe('stale')
+    const concurrent = cachedGet('post:list', 1000, fetcher)
+    finishNew('fresh')
+    expect(await after).toBe('fresh')
+    expect(await concurrent).toBe('fresh')
+    expect(fetcher).toHaveBeenCalledTimes(2)
+  })
+
   it('does not cache a failed request', async () => {
     const fetcher = vi
       .fn()

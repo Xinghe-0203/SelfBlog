@@ -51,7 +51,7 @@ public class CaffeineCacheConfig {
                 new CaffeineCache(VISITOR_SUMMARY_CACHE, visitorSummaryCache().build()),
                 new CaffeineCache(NOTIFICATION_LIST_CACHE, notificationListCache().build()),
                 new CaffeineCache(PAGE_CACHE, pageCache().build()),
-                new CaffeineCache(FEED_CACHE, feedCache().build())
+                feedCache()
         ));
         return cacheManager;
     }
@@ -130,20 +130,8 @@ public class CaffeineCacheConfig {
                 .recordStats();
     }
 
-    /**
-     * 订阅源缓存：/feed.xml 与 /atom.xml 的整段渲染结果，键 = 解析后的站点源 + ":rss"/":atom"。
-     *
-     * <p>全文订阅源要把最近 100 篇文章的 Markdown 全部渲染一遍（阅读页同一套 SafeMarkdown），
-     * 单次重建是百次详情查询加百次渲染，绝不能每请求都做。键必须带站点源：订阅正文内嵌
-     * 绝对链接，SiteOrigin 在未显式配置时会回落到请求来源，同一实例可能按来源产出不同正文。
-     * 文章写路径（create/update/delete/adminDelete/approve/reject）全部 allEntries 失效；
-     * TTL 5 分钟兜底站点标题等设置变化（siteBaseUrl 变化因入键会自然产出新键）。
-     * 键只有两种后缀 × 少量来源变体，20 足够。
-     */
-    public Caffeine<Object, Object> feedCache() {
-        return Caffeine.newBuilder()
-                .maximumSize(20)
-                .expireAfterWrite(5, TimeUnit.MINUTES)
-                .recordStats();
+    @Bean
+    public FeedDocumentCache feedCache() {
+        return new FeedDocumentCache();
     }
 }

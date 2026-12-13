@@ -5,21 +5,18 @@ import { postApi } from '@/api/post'
 import { tagApi } from '@/api/tag'
 import ArticleList from '@/components/post/ArticleList.vue'
 import Icon from '@/components/common/Icon.vue'
-import type { Post, Tag } from '@/types'
+import type { Tag } from '@/types'
 import PageFrame from '@/components/pages/PageFrame.vue'
 import { usePageConfig } from '@/composables/usePageConfig'
 import { usePageSeo } from '@/composables/usePageSeo'
-import { useLatestRequest } from '@/composables/useLatestRequest'
+import { useArticlePages } from '@/composables/useArticlePages'
 const { config, text, module: showModule, preview } = usePageConfig('tag')
 
 const route = useRoute()
 const tag = ref<Tag | null>(null)
-const posts = ref<Post[]>([])
-const loading = ref(true)
-const error = ref('')
-const currentPage = ref(1)
-const totalPages = ref(1)
-const totalPosts = ref(0)
+const tagId = computed(() => preview?.tagId?.value || String(route.params.id))
+const { posts, loading, error, currentPage, total: totalPosts, hasMore, load } = useArticlePages()
+
 usePageSeo('tag', () => ({
   title: tag.value?.name || '标签详情',
   description: text('description', ''),
@@ -31,63 +28,38 @@ usePageSeo('tag', () => ({
 }))
 const pageSize = 12
 
-const hasMore = computed(() => currentPage.value < totalPages.value)
-/** 切换标签与「加载更多」都会发请求：只有最后一次的响应可以写状态。 */
-const beginTagRequest = useLatestRequest().begin
-
-const fetchTag = async () => {
-  const isLatest = beginTagRequest()
-  loading.value = true
-  error.value = ''
-  try {
-    const tagId = preview?.tagId?.value || String(route.params.id)
-    const [tagResponse, postResponse] = await Promise.all([
-      tagApi.getTagById(tagId),
-      postApi.advancedSearch({ tagId, pageNum: 1, pageSize })
-    ])
-    if (!isLatest()) return
-    tag.value = tagResponse.data || null
-    const data = postResponse.data || {}
-    posts.value = data.records || []
-    currentPage.value = 1
-    totalPages.value = Math.max(1, data.pages || 1)
-    totalPosts.value = data.total || 0
-  } catch {
-    if (!isLatest()) return
-    tag.value = null
-    posts.value = []
-    error.value = '标签不存在，或文章列表暂时无法加载。'
-  } finally {
-    if (isLatest()) loading.value = false
-  }
+function fetchTag() {
+  // 先清空旧标题和收录状态；标签信息与文章只有在同一轮请求成功后才一起展示。
+  tag.value = null
+  const id = tagId.value
+  return load(
+    1,
+    async (pageNum) => {
+      const [details, page] = await Promise.all([
+        tagApi.getTagById(id),
+        postApi.advancedSearch({ tagId: id, pageNum, pageSize })
+      ])
+      if (!details.data) throw new Error('标签不存在')
+      return { ...page, tag: details.data }
+    },
+    {
+      failure: '标签不存在，或文章列表暂时无法加载。',
+      onLoaded: (response) => {
+        tag.value = response.tag
+      }
+    }
+  )
 }
 
-const loadMore = async () => {
-  if (!hasMore.value || loading.value) return
-  const isLatest = beginTagRequest()
-  loading.value = true
-  try {
-    const nextPage = currentPage.value + 1
-    const response = await postApi.advancedSearch({
-      tagId: String(route.params.id),
-      pageNum: nextPage,
-      pageSize
-    })
-    if (!isLatest()) return
-    const data = response.data || {}
-    posts.value.push(...(data.records || []))
-    currentPage.value = nextPage
-    totalPages.value = Math.max(1, data.pages || totalPages.value)
-    totalPosts.value = data.total || totalPosts.value
-  } catch {
-    if (!isLatest()) return
-    error.value = '更多文章暂时无法加载，请重试。'
-  } finally {
-    if (isLatest()) loading.value = false
-  }
+function loadMore() {
+  return load(
+    currentPage.value + 1,
+    (pageNum) => postApi.advancedSearch({ tagId: tagId.value, pageNum, pageSize }),
+    { append: true, failure: '更多文章暂时无法加载，请重试。' }
+  )
 }
 
-watch(() => route.params.id, fetchTag, { immediate: true })
+watch(tagId, fetchTag, { immediate: true })
 </script>
 
 <template>
@@ -98,7 +70,8 @@ watch(() => route.params.id, fetchTag, { immediate: true })
 
     <div v-if="loading && !tag" class="state-panel" role="status">正在加载标签…</div>
     <div v-else-if="error && !tag" class="state-panel state-panel--error" role="alert">
-      {{ error }}
+      <p>{{ error }}</p>
+      <button class="btn btn-secondary" type="button" @click="fetchTag">重新加载</button>
     </div>
 
     <template v-else-if="tag">

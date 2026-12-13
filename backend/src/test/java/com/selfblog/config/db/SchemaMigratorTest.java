@@ -13,6 +13,9 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static com.selfblog.config.db.SchemaMigrator.Dialect.H2;
@@ -246,6 +249,33 @@ class SchemaMigratorTest {
     }
 
     @Test
+    @DisplayName("SQLite 在预占版本并补列后发生 Error：版本和 DDL 必须一起回滚，下次可重试")
+    void sqliteRollsBackClaimAndDdlOnError() throws Exception {
+        DataSource db = sqlite();
+        exec(db, PROBE_TABLE);
+        var column = SchemaMigrator.addColumn("probe_table", "probe_b", "TEXT", "TEXT", "TEXT");
+        var interrupted = new SchemaMigrator.Step() {
+            @Override
+            public void apply(Connection connection, SchemaMigrator.Dialect dialect) {
+                throw new AssertionError("模拟步骤异常中断");
+            }
+
+            @Override
+            public String describe(SchemaMigrator.Dialect dialect) {
+                return "中断";
+            }
+        };
+        var migration = new SchemaMigrator.Migration(1, "补列", List.of(column, interrupted));
+        assertThrows(AssertionError.class, () -> SchemaMigrator.migrate(db, List.of(migration)));
+        assertEquals(0, queryLong(db, "SELECT COUNT(*) FROM schema_migration"));
+        try (Connection connection = db.getConnection()) {
+            assertFalse(SchemaMigrator.columnExists(connection, SQLITE, "probe_table", "probe_b"));
+        }
+        var retry = new SchemaMigrator.Migration(1, "补列", List.of(column));
+        assertEquals(List.of(1), SchemaMigrator.migrate(db, List.of(retry)).applied());
+    }
+
+    @Test
     @DisplayName("索引步骤幂等：重复执行不会重复建索引")
     void createIndexStepIsIdempotent() throws Exception {
         DataSource dataSource = sqlite();
@@ -278,6 +308,97 @@ class SchemaMigratorTest {
         assertTrue(SchemaMigrator.migrate(dataSource, migrations).applied().isEmpty());
         try (Connection connection = dataSource.getConnection()) {
             assertTrue(SchemaMigrator.columnExists(connection, SQLITE, "missing_table", "probe"));
+        }
+    }
+
+    @Test
+    @DisplayName("并发启动：两个 H2 实例同时登记版本，只有一个实例报告新增")
+    void concurrentRegistrationsConverge() throws Exception {
+        DataSource db = h2();
+        SchemaMigrator.migrate(db, List.of());
+        var ready = new CyclicBarrier(2);
+        var step = new SchemaMigrator.Step() {
+            @Override
+            public void apply(Connection connection, SchemaMigrator.Dialect dialect) throws SQLException {
+                // 强制两个连接都读过同一份空历史后再登记，避免把串行启动误测为并发启动。
+                try {
+                    ready.await(10, TimeUnit.SECONDS);
+                } catch (Exception e) {
+                    throw new SQLException("启动同步失败", e);
+                }
+            }
+
+            @Override
+            public String describe(SchemaMigrator.Dialect dialect) {
+                return "等待另一条连接";
+            }
+        };
+        var migrations = List.of(new SchemaMigrator.Migration(1, "登记探针", List.of(step)));
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            var a = pool.submit(() -> SchemaMigrator.migrate(db, migrations));
+            var b = pool.submit(() -> SchemaMigrator.migrate(db, migrations));
+            assertEquals(1, a.get(15, TimeUnit.SECONDS).applied().size() + b.get(15, TimeUnit.SECONDS).applied().size());
+        }
+        assertEquals(1, queryLong(db, "SELECT COUNT(*) FROM schema_migration"));
+    }
+
+    @Test
+    @DisplayName("SQLite 两个连接并发升级同一老库：每个版本只登记一次")
+    void concurrentSqliteUpgradeConverges() throws Exception {
+        try (var db = DatabaseConfig.buildSqliteDataSource("jdbc:sqlite:" + tempDir.resolve("shared.db"), 2, 5000);
+             var pool = Executors.newFixedThreadPool(2)) {
+            exec(db, OLD_SQLITE_BLOG_POST);
+            SchemaMigrator.migrate(db, List.of());
+            var ready = new CyclicBarrier(2);
+            java.util.concurrent.Callable<SchemaMigrator.Outcome> migrate = () -> {
+                ready.await(10, TimeUnit.SECONDS);
+                return SchemaMigrator.migrate(db);
+            };
+            var a = pool.submit(migrate);
+            var b = pool.submit(migrate);
+            assertEquals(SchemaMigrations.ALL.size(),
+                    a.get(15, TimeUnit.SECONDS).applied().size() + b.get(15, TimeUnit.SECONDS).applied().size());
+            assertEquals(SchemaMigrations.ALL.size(), queryLong(db, "SELECT COUNT(*) FROM schema_migration"));
+            assertEquals(0, queryLong(db, "SELECT COUNT(*) FROM blog_post WHERE pinned_at IS NULL AND scheduled_at IS NULL"));
+        }
+    }
+
+    @Test
+    @DisplayName("H2 迁移只对当前 schema 检查表、列和索引")
+    void ignoresObjectsInOtherH2Schemas() throws Exception {
+        DataSource db = h2();
+        exec(db, "CREATE SCHEMA archive");
+        exec(db, "CREATE TABLE archive.probe_table (id INT, probe_a TEXT)");
+        exec(db, "CREATE INDEX archive.idx_probe ON archive.probe_table (probe_a)");
+        try (var connection = db.getConnection()) {
+            assertFalse(SchemaMigrator.tableExists(connection, H2, "probe_table"));
+            assertFalse(SchemaMigrator.columnExists(connection, H2, "probe_table", "probe_a"));
+            assertFalse(SchemaMigrator.indexExists(connection, H2, "idx_probe", "probe_table"));
+        }
+        exec(db, "CREATE TABLE probe_table (id INT)");
+        var migrations = List.of(new SchemaMigrator.Migration(1, "本地补列和索引", List.of(
+                SchemaMigrator.addColumn("probe_table", "probe_a", "TEXT", "TEXT", "TEXT"),
+                SchemaMigrator.createIndex("idx_probe", "probe_table", "probe_a"))));
+        assertEquals(List.of(1), SchemaMigrator.migrate(db, migrations).applied());
+        assertEquals(0, queryLong(db, "SELECT COUNT(probe_a) FROM probe_table"));
+        assertEquals(1, queryLong(db, "SELECT COUNT(*) FROM INFORMATION_SCHEMA.INDEXES "
+                + "WHERE TABLE_SCHEMA = CURRENT_SCHEMA() AND INDEX_NAME = 'IDX_PROBE'"));
+    }
+
+    @Test
+    @DisplayName("同名索引属于另一张表，不能把无效建索引步骤登记为成功")
+    void sameNameOnAnotherTableDoesNotCompleteIndexMigration() throws Exception {
+        for (DataSource db : List.of(sqlite(), h2())) {
+            exec(db, PROBE_TABLE);
+            exec(db, "CREATE TABLE old_probe (probe_a TEXT)");
+            exec(db, "CREATE INDEX idx_probe ON old_probe (probe_a)");
+            var migration = new SchemaMigrator.Migration(1, "同名索引", List.of(
+                    SchemaMigrator.createIndex("idx_probe", "probe_table", "probe_a")));
+            assertThrows(SchemaMigrator.MigrationFailedException.class,
+                    () -> SchemaMigrator.migrate(db, List.of(migration)));
+            assertEquals(0, queryLong(db, "SELECT COUNT(*) FROM schema_migration"));
+            exec(db, "DROP INDEX idx_probe");
+            assertEquals(List.of(1), SchemaMigrator.migrate(db, List.of(migration)).applied());
         }
     }
 

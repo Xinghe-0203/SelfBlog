@@ -28,13 +28,13 @@ export function createAdminRoutes(adminPath: string): RouteRecordRaw[] {
         {
           path: 'write',
           name: 'AdminPostCreate',
-          component: lazyLoad(() => import('@/views/post/PostEdit.vue')),
+          component: lazyLoad(() => import('@/views/post/PostEditRoute.vue')),
           meta: { ...adminMeta, title: '发布文章' }
         },
         {
           path: 'edit/:id',
           name: 'AdminPostEdit',
-          component: lazyLoad(() => import('@/views/post/PostEdit.vue')),
+          component: lazyLoad(() => import('@/views/post/PostEditRoute.vue')),
           meta: { ...adminMeta, title: '编辑文章' }
         },
         {

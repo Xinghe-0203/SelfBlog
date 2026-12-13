@@ -8,7 +8,6 @@ import com.selfblog.dto.auth.ChangePasswordRequest;
 import com.selfblog.dto.auth.UserLoginRequest;
 import com.selfblog.dto.user.UserProfileRequest;
 import com.selfblog.dto.user.UserSearchRequest;
-import com.selfblog.entity.SysUser;
 import com.selfblog.service.auth.SysUserService;
 import com.selfblog.utils.JwtUtils;
 import com.selfblog.utils.SecurityUtils;
@@ -163,54 +162,10 @@ public class SysUserController {
     @Operation(summary = "刷新Token")
     @PostMapping("/refresh")
     public Result<UserLoginResponse> refreshToken(@RequestHeader("Authorization") String authHeader) {
-        try {
-            if (authHeader == null || !authHeader.startsWith("Bearer ")) {
-                throw new BusinessException(400, "无效的Token");
-            }
-            String refreshToken = authHeader.substring(7);
-
-            // 验证刷新Token
-            if (!jwtUtils.isRefreshToken(refreshToken)) {
-                throw new BusinessException(401, "无效的刷新Token");
-            }
-            if (jwtUtils.isTokenExpired(refreshToken) || jwtUtils.isTokenRevoked(refreshToken)) {
-                throw new BusinessException(401, "刷新Token已过期或已撤销");
-            }
-
-            Long userId = jwtUtils.getUserIdFromToken(refreshToken);
-            String username = jwtUtils.getUsernameFromToken(refreshToken);
-            String role = jwtUtils.getRoleFromToken(refreshToken);
-
-            SysUser currentUser = sysUserService.getById(userId);
-            if (currentUser == null) {
-                throw new BusinessException(401, "用户不存在或已注销");
-            }
-            if (currentUser.getIsDeleted() != null && currentUser.getIsDeleted() == 1) {
-                throw new BusinessException(401, "用户不存在或已注销");
-            }
-            if (currentUser.getStatus() != null && currentUser.getStatus() == 0) {
-                throw new BusinessException(403, "账号已被禁用");
-            }
-            if (currentUser.getLockUntil() != null
-                    && currentUser.getLockUntil().isAfter(java.time.LocalDateTime.now())) {
-                throw new BusinessException(403, "账号已被锁定");
-            }
-
-            // 必须继承已验证的旧版本，不能因检查后的并发改密而签发新密码版本的令牌。
-            String credentialVersion = jwtUtils.getCredentialVersionFromToken(refreshToken);
-            jwtUtils.revokeToken(refreshToken);
-
-            String newToken = jwtUtils.generateToken(userId, username, role, credentialVersion);
-            String newRefreshToken = jwtUtils.generateRefreshToken(userId, username, role, credentialVersion);
-            jwtUtils.registerDeviceToken(userId, newToken);
-
-            UserLoginResponse response = new UserLoginResponse();
-            response.setToken(newToken);
-            response.setRefreshToken(newRefreshToken);
-            return Result.success(response);
-        } catch (JwtException e) {
-            throw new BusinessException(401, "无效的Token");
+        if (authHeader == null || !authHeader.startsWith("Bearer ")) {
+            throw new BusinessException(400, "无效的Token");
         }
+        return Result.success(jwtUtils.refreshSession(authHeader.substring(7)));
     }
 
     /**

@@ -11,10 +11,10 @@ import com.selfblog.config.cache.CaffeineCacheConfig;
 import com.selfblog.dto.post.AdminPostQueryRequest;
 import com.selfblog.dto.post.PostAdvancedSearchRequest;
 import com.selfblog.dto.post.PostQueryRequest;
+import com.selfblog.dto.post.PostTagRow;
 import com.selfblog.dto.post.SaveDraftRequest;
 import com.selfblog.entity.*;
 import com.selfblog.mapper.*;
-import com.selfblog.service.post.BlogTagService;
 import com.selfblog.service.post.PostQueryService;
 import com.selfblog.service.content.TopicService;
 import com.selfblog.utils.SqlLikeUtils;
@@ -43,10 +43,8 @@ import java.util.stream.Collectors;
 @Service
 public class PostQueryServiceImpl extends ServiceImpl<BlogPostMapper, BlogPost> implements PostQueryService {
 
-    @Value("${DB_TYPE:mysql}")
+    @Value("${DB_TYPE:h2}")
     private String dbType;
-
-    private boolean isSqlite() { return "sqlite".equalsIgnoreCase(dbType); }
 
     /**
      * 「最新」列表的排序：置顶文章在前，多篇置顶之间后置顶的在前；其余按发布时间倒序，
@@ -73,16 +71,10 @@ public class PostQueryServiceImpl extends ServiceImpl<BlogPostMapper, BlogPost> 
     private BlogPostTagMapper blogPostTagMapper;
 
     @Autowired
-    private BlogTagMapper blogTagMapper;
-
-    @Autowired
     private SysUserMapper sysUserMapper;
 
     @Autowired
     private BlogDraftMapper blogDraftMapper;
-
-    @Autowired
-    private BlogTagService blogTagService;
 
     @Autowired
     private TopicService topicService;
@@ -129,6 +121,32 @@ public class PostQueryServiceImpl extends ServiceImpl<BlogPostMapper, BlogPost> 
                 .eq(BlogPost::getStatus, PostStatus.PUBLISHED.getValue()).orderByAsc(BlogPost::getId));
     }
 
+    @Override
+    @Transactional(readOnly = true)
+    public List<BlogPost> getRecentPublishedMetadata(int limit) {
+        return recentPublished(limit, new LambdaQueryWrapper<BlogPost>()
+                .select(BlogPost::getId, BlogPost::getTitle, BlogPost::getSummary, BlogPost::getCreateTime));
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<BlogPost> getRecentPublishedForFeed(int limit) {
+        return recentPublished(limit, new LambdaQueryWrapper<BlogPost>()
+                .select(BlogPost::getId, BlogPost::getTitle, BlogPost::getSummary, BlogPost::getCreateTime,
+                        BlogPost::getContent, BlogPost::getCategory, BlogPost::getUpdateTime));
+    }
+
+    // 旧数据允许缺少发布时间；不同数据库的 NULL 排序规则不同，统一放在有时间的文章之后。
+    private static final String RECENT_PUBLISHED_ORDER =
+            " ORDER BY CASE WHEN create_time IS NULL THEN 1 ELSE 0 END, create_time DESC, id DESC";
+
+    private List<BlogPost> recentPublished(int limit, LambdaQueryWrapper<BlogPost> query) {
+        if (limit < 1 || limit > 100) throw new IllegalArgumentException("Invalid recent post limit");
+        // 必须先按时间排序再截取，不能复用 sitemap 按 ID 升序的第一页。
+        return page(new Page<>(1, limit, false), query.eq(BlogPost::getStatus, PostStatus.PUBLISHED.getValue())
+                .last(RECENT_PUBLISHED_ORDER)).getRecords();
+    }
+
     private PostDetailResponse assemblePostDetail(BlogPost post) {
         PostDetailResponse response = new PostDetailResponse();
         response.setId(post.getId());
@@ -148,7 +166,7 @@ public class PostQueryServiceImpl extends ServiceImpl<BlogPostMapper, BlogPost> 
         response.setScheduledAt(post.getScheduledAt());
         response.setCoverImage(post.getCoverUrl());
 
-        SysUser user = sysUserMapper.selectById(post.getUserId());
+        SysUser user = sysUserMapper.selectOne(authorFields().eq(SysUser::getId, post.getUserId()));
         if (user != null) {
             response.setUsername(user.getUsername());
             response.setNickname(user.getNickname());
@@ -157,17 +175,14 @@ public class PostQueryServiceImpl extends ServiceImpl<BlogPostMapper, BlogPost> 
 
         response.setTags(self.getTagsByPostId(post.getId()));
 
-        if (post.getTopicIds() != null && !post.getTopicIds().isEmpty()) {
-            try {
-                List<Long> ids = BlogPost.parseTopicIds(post.getTopicIds());
-                if (!ids.isEmpty()) {
-                    response.setTopicId(ids.get(0));
-                    Topic topic = topicService.getTopicById(ids.get(0));
-                    response.setTopicName(topic.getName());
-                }
-            } catch (Exception e) {
-                response.setTopicId(null);
-                response.setTopicName(null);
+        // 话题是可选元数据。不要调用缺失时抛 404 的话题详情服务：内层事务
+        // 会把整个文章读取标为 rollback-only，即使在这里捕获也无法正常提交。
+        Long topicId = post.getTopicId();
+        if (topicId != null) {
+            String name = getTopicNames(List.of(post)).get(topicId);
+            if (name != null) {
+                response.setTopicId(topicId);
+                response.setTopicName(name);
             }
         }
 
@@ -175,154 +190,114 @@ public class PostQueryServiceImpl extends ServiceImpl<BlogPostMapper, BlogPost> 
     }
 
     @Override
+    // 分字段构造键，避免拼接时 null 与字符串 "null" 或含分隔符的筛选条件发生碰撞。
     @Cacheable(value = CaffeineCacheConfig.TRENDING_CACHE,
-            key = "'postList:' + #request.pageNum + ':' + #request.pageSize + ':' + #request.category + ':' + #request.sort + ':' + (#request.keyword ?: '') + ':' + (#request.userId ?: '') + ':' + (#request.tagId ?: '')")
+            key = "{'postList', #request.pageNum, #request.pageSize, #request.category, #request.sort, "
+                    + "#request.keyword, #request.userId, #request.tagId}")
     @Transactional(readOnly = true)
     public IPage<PostListResponse> getPostList(PostQueryRequest request) {
-        Page<BlogPost> page = new Page<>(request.getPageNum(), request.getPageSize());
-
-        LambdaQueryWrapper<BlogPost> wrapper = new LambdaQueryWrapper<>();
-        wrapper.eq(BlogPost::getStatus, 1)
-                .ne(BlogPost::getIsDeleted, 1);
-
-        if (request.getKeyword() != null && !request.getKeyword().isEmpty()) {
-            String pattern = SqlLikeUtils.containsPattern(request.getKeyword());
-            wrapper.and(w -> w.apply("title LIKE {0}" + SqlLikeUtils.ESCAPE_CLAUSE, pattern)
-                    .or()
-                    .apply("content LIKE {0}" + SqlLikeUtils.ESCAPE_CLAUSE, pattern));
-        }
-
-        if (request.getCategory() != null && !request.getCategory().isEmpty()) {
-            wrapper.eq(BlogPost::getCategory, request.getCategory());
-        }
-
-        if (request.getUserId() != null) {
-            wrapper.eq(BlogPost::getUserId, request.getUserId());
-        }
-
-        if (request.getTagId() != null) {
-            LambdaQueryWrapper<BlogPostTag> tagWrapper = new LambdaQueryWrapper<>();
-            tagWrapper.eq(BlogPostTag::getTagId, request.getTagId());
-            List<BlogPostTag> taggedPosts = blogPostTagMapper.selectList(tagWrapper);
-            if (taggedPosts.isEmpty()) {
-                return new Page<>(request.getPageNum(), request.getPageSize(), 0);
-            }
-            List<Long> taggedPostIds = taggedPosts.stream()
-                    .map(BlogPostTag::getPostId)
-                    .collect(Collectors.toList());
-            wrapper.in(BlogPost::getId, taggedPostIds);
-        }
-
-        if (request.getSort() != null) {
-            switch (request.getSort()) {
-                case "hot":
-                    wrapper.orderByDesc(BlogPost::getViewCount);
-                    break;
-                case "essence":
-                    wrapper.orderByDesc(BlogPost::getLikeCount);
-                    break;
-                default:
-                    // 默认就是「最新」：置顶优先（见 PINNED_FIRST_ORDER）
-                    wrapper.last(PINNED_FIRST_ORDER);
-                    break;
-            }
+        LambdaQueryWrapper<BlogPost> wrapper = publishedCards();
+        filterCards(wrapper, request.getKeyword(), request.getCategory(), request.getUserId(), request.getTagId(), false);
+        if ("hot".equals(request.getSort())) {
+            wrapper.orderByDesc(BlogPost::getViewCount, BlogPost::getId);
+        } else if ("essence".equals(request.getSort())) {
+            wrapper.orderByDesc(BlogPost::getLikeCount, BlogPost::getId);
         } else {
             wrapper.last(PINNED_FIRST_ORDER);
         }
-
-        IPage<BlogPost> postPage = this.page(page, wrapper);
-
-        List<BlogPost> posts = postPage.getRecords();
-        if (posts.isEmpty()) {
-            return new Page<>(postPage.getCurrent(), postPage.getSize(), postPage.getTotal());
-        }
-
-        List<Long> userIds = posts.stream()
-                .map(BlogPost::getUserId)
-                .distinct()
-                .collect(Collectors.toList());
-
-        List<Long> postIds = posts.stream()
-                .map(BlogPost::getId)
-                .collect(Collectors.toList());
-
-        Map<Long, SysUser> userMap = sysUserMapper.selectBatchIds(userIds).stream()
-                .collect(Collectors.toMap(SysUser::getId, u -> u, (a, b) -> a));
-
-        Map<Long, List<PostDetailResponse.TagVO>> postTagsMap = self.getTagsMapByPostIds(postIds);
-
-        Map<Long, String> topicNameMap = getTopicNamesMapByPostIds(postIds, posts);
-
-        IPage<PostListResponse> result = new Page<>(postPage.getCurrent(), postPage.getSize(), postPage.getTotal());
-        result.setRecords(posts.stream()
-                .map(post -> convertToListResponse(post, userMap.get(post.getUserId()), postTagsMap.get(post.getId()), topicNameMap.get(post.getTopicId())))
-                .collect(Collectors.toList()));
-
-        return result;
+        return listPage(new Page<>(request.getPageNum(), request.getPageSize()), wrapper);
     }
 
     @Override
     @Transactional(readOnly = true)
     public IPage<PostListResponse> advancedSearch(PostAdvancedSearchRequest request) {
-        return advancedSearchLike(request);
-    }
-
-    private IPage<PostListResponse> advancedSearchLike(PostAdvancedSearchRequest request) {
-        Page<BlogPost> page = new Page<>(request.getPageNum(), request.getPageSize());
-
-        LambdaQueryWrapper<BlogPost> wrapper = new LambdaQueryWrapper<>();
-        wrapper.eq(BlogPost::getStatus, 1)
-                .ne(BlogPost::getIsDeleted, 1);
-
-        if (request.getKeyword() != null && !request.getKeyword().trim().isEmpty()) {
-            String pattern = SqlLikeUtils.containsPattern(request.getKeyword().trim());
-            wrapper.and(w -> w.apply("title LIKE {0}" + SqlLikeUtils.ESCAPE_CLAUSE, pattern)
-                    .or()
-                    .apply("content LIKE {0}" + SqlLikeUtils.ESCAPE_CLAUSE, pattern)
-                    .or()
-                    .apply("summary LIKE {0}" + SqlLikeUtils.ESCAPE_CLAUSE, pattern));
+        LambdaQueryWrapper<BlogPost> wrapper = publishedCards();
+        String keyword = request.getKeyword() == null ? null : request.getKeyword().trim();
+        String category = request.getCategory();
+        if (category != null && category.trim().isEmpty()) {
+            category = null;
         }
-
-        if (request.getCategory() != null && !request.getCategory().trim().isEmpty()) {
-            wrapper.eq(BlogPost::getCategory, request.getCategory());
-        }
-
-        if (request.getUserId() != null) {
-            wrapper.eq(BlogPost::getUserId, request.getUserId());
-        }
-
-        if (request.getTagId() != null) {
-            LambdaQueryWrapper<BlogPostTag> tagWrapper = new LambdaQueryWrapper<>();
-            tagWrapper.eq(BlogPostTag::getTagId, request.getTagId());
-            List<BlogPostTag> taggedPosts = blogPostTagMapper.selectList(tagWrapper);
-            if (taggedPosts.isEmpty()) {
-                return new Page<>(request.getPageNum(), request.getPageSize(), 0);
-            }
-            List<Long> taggedPostIds = taggedPosts.stream()
-                    .map(BlogPostTag::getPostId)
-                    .collect(Collectors.toList());
-            wrapper.in(BlogPost::getId, taggedPostIds);
-        }
-
+        filterCards(wrapper, keyword, category, request.getUserId(), request.getTagId(), true);
         if (request.getTopicId() != null) {
-            if (isSqlite()) {
-                wrapper.apply("EXISTS (SELECT 1 FROM json_each(topic_ids) WHERE CAST(value AS INTEGER) = {0})", request.getTopicId());
-            } else {
-                wrapper.apply("JSON_CONTAINS(topic_ids, CAST({0} AS JSON))", request.getTopicId());
-            }
+            filterTopic(wrapper, request.getTopicId());
         }
 
         String sortBy = request.getSortBy();
         if ("view".equalsIgnoreCase(sortBy)) {
-            wrapper.orderByDesc(BlogPost::getViewCount);
+            wrapper.orderByDesc(BlogPost::getViewCount, BlogPost::getId);
         } else if ("like".equalsIgnoreCase(sortBy)) {
-            wrapper.orderByDesc(BlogPost::getLikeCount);
+            wrapper.orderByDesc(BlogPost::getLikeCount, BlogPost::getId);
         } else {
-            wrapper.orderByDesc(BlogPost::getCreateTime);
+            wrapper.orderByDesc(BlogPost::getCreateTime, BlogPost::getId);
         }
+        return listPage(new Page<>(request.getPageNum(), request.getPageSize()), wrapper);
+    }
 
-        IPage<BlogPost> postPage = this.page(page, wrapper);
+    /** 兼容标准数字数组与旧版双编码数组（见 BlogPost.parseTopicIds），先过滤再分页。 */
+    private void filterTopic(LambdaQueryWrapper<BlogPost> wrapper, Long topicId) {
+        if ("sqlite".equalsIgnoreCase(dbType)) {
+            // SQLite 列是 TEXT，单条历史脏数据不能让整页 json_each 报 malformed JSON。
+            String array = "trim(trim(topic_ids), '\"')";
+            wrapper.apply("EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(" + array + ") THEN "
+                    + array + " ELSE '[]' END) item WHERE item.type = 'integer' AND item.key IS NOT NULL "
+                    + "AND item.value = {0})", topicId);
+        } else if ("mysql".equalsIgnoreCase(dbType)) {
+            wrapper.apply("JSON_CONTAINS(CASE WHEN JSON_VALID(JSON_UNQUOTE(topic_ids)) "
+                    + "THEN JSON_UNQUOTE(topic_ids) ELSE '[]' END, CAST({0} AS JSON))", topicId);
+        } else {
+            // H2 测试库没有 JSON_CONTAINS；以数组元素的边界匹配，不能让 12 命中 112。
+            wrapper.apply("REGEXP_LIKE(topic_ids, {0})", "(?:\\[|,)\\s*" + topicId + "\\s*(?:,|\\])");
+        }
+    }
 
+    /** 列表、搜索、我的文章共用卡片投影。正文只用于匹配，不加载到 JVM。 */
+    private LambdaQueryWrapper<BlogPost> publishedCards() {
+        return new LambdaQueryWrapper<BlogPost>()
+                .select(BlogPost::getId, BlogPost::getUserId, BlogPost::getTitle, BlogPost::getSummary,
+                        BlogPost::getCategory, BlogPost::getTopicIds, BlogPost::getViewCount, BlogPost::getLikeCount,
+                        BlogPost::getCommentCount, BlogPost::getCollectCount, BlogPost::getShareCount,
+                        BlogPost::getCreateTime, BlogPost::getPinnedAt, BlogPost::getCoverUrl)
+                .eq(BlogPost::getStatus, PostStatus.PUBLISHED.getValue());
+    }
+
+    private void filterCards(LambdaQueryWrapper<BlogPost> wrapper, String keyword, String category,
+                             Long userId, Long tagId, boolean includeSummary) {
+        if (keyword != null && !keyword.isEmpty()) {
+            String pattern = SqlLikeUtils.containsPattern(keyword);
+            wrapper.and(w -> {
+                w.apply("title LIKE {0}" + SqlLikeUtils.ESCAPE_CLAUSE, pattern)
+                        .or().apply("content LIKE {0}" + SqlLikeUtils.ESCAPE_CLAUSE, pattern);
+                if (includeSummary) {
+                    w.or().apply("summary LIKE {0}" + SqlLikeUtils.ESCAPE_CLAUSE, pattern);
+                }
+            });
+        }
+        wrapper.eq(category != null && !category.isEmpty(), BlogPost::getCategory, category)
+                .eq(userId != null, BlogPost::getUserId, userId);
+        if (tagId != null) {
+            // 在分页 SQL 内过滤，不把热门标签的所有文章 id 拉到内存再拼成 IN 参数。
+            wrapper.apply("id IN (SELECT pt.post_id FROM blog_post_tag pt "
+                    + "JOIN blog_tag t ON t.id = pt.tag_id AND t.is_deleted = 0 "
+                    + "WHERE pt.tag_id = {0} AND pt.is_deleted = 0)", tagId);
+        }
+    }
+
+    private IPage<PostListResponse> listPage(Page<BlogPost> page, LambdaQueryWrapper<BlogPost> wrapper) {
+        return assemblePage(this.page(page, wrapper), this::convertToListResponse);
+    }
+
+    private LambdaQueryWrapper<SysUser> authorFields() {
+        return new LambdaQueryWrapper<SysUser>()
+                .select(SysUser::getId, SysUser::getUsername, SysUser::getNickname, SysUser::getAvatar);
+    }
+
+    @FunctionalInterface
+    private interface PostRow<T> {
+        T convert(BlogPost post, SysUser author, List<PostDetailResponse.TagVO> tags, String topicName);
+    }
+
+    /** 各入口仅决定查询字段和行转换器；作者、标签、话题批量加载与分页元数据共用。 */
+    private <T> IPage<T> assemblePage(IPage<BlogPost> postPage, PostRow<T> row) {
         List<BlogPost> posts = postPage.getRecords();
         if (posts.isEmpty()) {
             return new Page<>(postPage.getCurrent(), postPage.getSize(), postPage.getTotal());
@@ -332,18 +307,22 @@ public class PostQueryServiceImpl extends ServiceImpl<BlogPostMapper, BlogPost> 
                 .map(BlogPost::getUserId)
                 .distinct()
                 .collect(Collectors.toList());
+
         List<Long> postIds = posts.stream()
                 .map(BlogPost::getId)
                 .collect(Collectors.toList());
 
-        Map<Long, SysUser> userMap = sysUserMapper.selectBatchIds(userIds).stream()
+        Map<Long, SysUser> userMap = sysUserMapper.selectList(authorFields().in(SysUser::getId, userIds)).stream()
                 .collect(Collectors.toMap(SysUser::getId, u -> u, (a, b) -> a));
-        Map<Long, List<PostDetailResponse.TagVO>> postTagsMap = self.getTagsMapByPostIds(postIds);
-        Map<Long, String> topicNameMap = getTopicNamesMapByPostIds(postIds, posts);
 
-        IPage<PostListResponse> result = new Page<>(postPage.getCurrent(), postPage.getSize(), postPage.getTotal());
+        Map<Long, List<PostDetailResponse.TagVO>> postTagsMap = self.getTagsMapByPostIds(postIds);
+
+        Map<Long, String> topicNameMap = getTopicNames(posts);
+
+        IPage<T> result = new Page<>(postPage.getCurrent(), postPage.getSize(), postPage.getTotal());
         result.setRecords(posts.stream()
-                .map(post -> convertToListResponse(post, userMap.get(post.getUserId()), postTagsMap.get(post.getId()), topicNameMap.get(post.getTopicId())))
+                .map(post -> row.convert(post, userMap.get(post.getUserId()),
+                        postTagsMap.get(post.getId()), topicNameMap.get(post.getTopicId())))
                 .collect(Collectors.toList()));
 
         return result;
@@ -369,9 +348,9 @@ public class PostQueryServiceImpl extends ServiceImpl<BlogPostMapper, BlogPost> 
                 .ne(BlogPost::getIsDeleted, 1)
                 .apply("title LIKE {0}" + SqlLikeUtils.ESCAPE_CLAUSE, SqlLikeUtils.containsPattern(keyword.trim()))
                 .select(BlogPost::getTitle)
-                .orderByDesc(BlogPost::getViewCount);
+                .orderByDesc(BlogPost::getViewCount, BlogPost::getId);
 
-        List<BlogPost> posts = this.page(new Page<>(1, 10), wrapper).getRecords();
+        List<BlogPost> posts = this.page(new Page<>(1, 10, false), wrapper).getRecords();
         return posts.stream()
                 .map(BlogPost::getTitle)
                 .collect(Collectors.toList());
@@ -382,37 +361,9 @@ public class PostQueryServiceImpl extends ServiceImpl<BlogPostMapper, BlogPost> 
     public IPage<PostListResponse> getMyPosts(Long userId, Integer page, Integer pageSize) {
         if (page == null || page < 1) page = 1;
         if (pageSize == null || pageSize < 1) pageSize = 10;
-        Page<BlogPost> pageObj = new Page<>(page, pageSize);
-
-        LambdaQueryWrapper<BlogPost> wrapper = new LambdaQueryWrapper<>();
-        wrapper.eq(BlogPost::getUserId, userId)
-                .eq(BlogPost::getStatus, 1)
-                .ne(BlogPost::getIsDeleted, 1)
-                .orderByDesc(BlogPost::getCreateTime);
-
-        IPage<BlogPost> postPage = this.page(pageObj, wrapper);
-
-        List<BlogPost> posts = postPage.getRecords();
-        if (posts.isEmpty()) {
-            return new Page<>(page, pageSize, 0);
-        }
-
-        List<Long> postIds = posts.stream()
-                .map(BlogPost::getId)
-                .collect(Collectors.toList());
-
-        Map<Long, List<PostDetailResponse.TagVO>> postTagsMap = self.getTagsMapByPostIds(postIds);
-
-        Map<Long, String> topicNameMap = getTopicNamesMapByPostIds(postIds, posts);
-
-        SysUser user = sysUserMapper.selectById(userId);
-
-        IPage<PostListResponse> result = new Page<>(postPage.getCurrent(), postPage.getSize(), postPage.getTotal());
-        result.setRecords(posts.stream()
-                .map(post -> convertToListResponse(post, user, postTagsMap.get(post.getId()), topicNameMap.get(post.getTopicId())))
-                .collect(Collectors.toList()));
-
-        return result;
+        return listPage(new Page<>(page, pageSize), publishedCards()
+                .eq(BlogPost::getUserId, userId)
+                .orderByDesc(BlogPost::getCreateTime, BlogPost::getId));
     }
 
     @Override
@@ -449,37 +400,8 @@ public class PostQueryServiceImpl extends ServiceImpl<BlogPostMapper, BlogPost> 
             wrapper.eq(BlogPost::getCategory, request.getCategory().trim());
         }
 
-        wrapper.orderByDesc(BlogPost::getCreateTime);
-
-        IPage<BlogPost> postPage = this.page(page, wrapper);
-
-        List<BlogPost> posts = postPage.getRecords();
-        if (posts.isEmpty()) {
-            return new Page<>(postPage.getCurrent(), postPage.getSize(), postPage.getTotal());
-        }
-
-        List<Long> userIds = posts.stream()
-                .map(BlogPost::getUserId)
-                .distinct()
-                .collect(Collectors.toList());
-
-        List<Long> postIds = posts.stream()
-                .map(BlogPost::getId)
-                .collect(Collectors.toList());
-
-        Map<Long, SysUser> userMap = sysUserMapper.selectBatchIds(userIds).stream()
-                .collect(Collectors.toMap(SysUser::getId, u -> u, (a, b) -> a));
-
-        Map<Long, List<PostDetailResponse.TagVO>> postTagsMap = self.getTagsMapByPostIds(postIds);
-
-        Map<Long, String> topicNameMap = getTopicNamesMapByPostIds(postIds, posts);
-
-        IPage<PostDetailResponse> result = new Page<>(postPage.getCurrent(), postPage.getSize(), postPage.getTotal());
-        result.setRecords(posts.stream()
-                .map(post -> convertToListItemResponse(post, userMap.get(post.getUserId()), postTagsMap.get(post.getId()), topicNameMap.get(post.getTopicId())))
-                .collect(Collectors.toList()));
-
-        return result;
+        wrapper.orderByDesc(BlogPost::getCreateTime, BlogPost::getId);
+        return assemblePage(this.page(page, wrapper), this::convertToListItemResponse);
     }
 
     @Override
@@ -490,8 +412,7 @@ public class PostQueryServiceImpl extends ServiceImpl<BlogPostMapper, BlogPost> 
         Page<BlogPost> pageObj = new Page<>(page, pageSize);
 
         LambdaQueryWrapper<BlogPost> wrapper = new LambdaQueryWrapper<>();
-        wrapper.eq(BlogPost::getStatus, 0)
-                .ne(BlogPost::getIsDeleted, 1);
+        wrapper.eq(BlogPost::getStatus, PostStatus.PENDING_REVIEW.getValue());
 
         if (keyword != null && !keyword.trim().isEmpty()) {
             String pattern = SqlLikeUtils.containsPattern(keyword.trim());
@@ -500,37 +421,8 @@ public class PostQueryServiceImpl extends ServiceImpl<BlogPostMapper, BlogPost> 
                     .apply("content LIKE {0}" + SqlLikeUtils.ESCAPE_CLAUSE, pattern));
         }
 
-        wrapper.orderByDesc(BlogPost::getCreateTime);
-
-        IPage<BlogPost> postPage = this.page(pageObj, wrapper);
-
-        List<BlogPost> posts = postPage.getRecords();
-        if (posts.isEmpty()) {
-            return new Page<>(page, pageSize, 0);
-        }
-
-        List<Long> userIds = posts.stream()
-                .map(BlogPost::getUserId)
-                .distinct()
-                .collect(Collectors.toList());
-
-        List<Long> postIds = posts.stream()
-                .map(BlogPost::getId)
-                .collect(Collectors.toList());
-
-        Map<Long, SysUser> userMap = sysUserMapper.selectBatchIds(userIds).stream()
-                .collect(Collectors.toMap(SysUser::getId, u -> u, (a, b) -> a));
-
-        Map<Long, List<PostDetailResponse.TagVO>> postTagsMap = self.getTagsMapByPostIds(postIds);
-
-        Map<Long, String> topicNameMap = getTopicNamesMapByPostIds(postIds, posts);
-
-        IPage<PostDetailResponse> result = new Page<>(postPage.getCurrent(), postPage.getSize(), postPage.getTotal());
-        result.setRecords(posts.stream()
-                .map(post -> convertToDetailResponse(post, userMap.get(post.getUserId()), postTagsMap.get(post.getId()), topicNameMap.get(post.getTopicId())))
-                .collect(Collectors.toList()));
-
-        return result;
+        wrapper.orderByDesc(BlogPost::getCreateTime, BlogPost::getId);
+        return assemblePage(this.page(pageObj, wrapper), this::convertToDetailResponse);
     }
 
     @Override
@@ -542,7 +434,7 @@ public class PostQueryServiceImpl extends ServiceImpl<BlogPostMapper, BlogPost> 
 
         LambdaQueryWrapper<BlogDraft> wrapper = new LambdaQueryWrapper<>();
         wrapper.eq(BlogDraft::getUserId, userId)
-                .orderByDesc(BlogDraft::getUpdateTime);
+                .orderByDesc(BlogDraft::getUpdateTime, BlogDraft::getId);
 
         IPage<BlogDraft> draftPage = blogDraftMapper.selectPage(pageObj, wrapper);
 
@@ -559,7 +451,7 @@ public class PostQueryServiceImpl extends ServiceImpl<BlogPostMapper, BlogPost> 
     public SaveDraftRequest getLatestDraft(Long userId) {
         LambdaQueryWrapper<BlogDraft> wrapper = new LambdaQueryWrapper<>();
         wrapper.eq(BlogDraft::getUserId, userId)
-                .orderByDesc(BlogDraft::getUpdateTime)
+                .orderByDesc(BlogDraft::getUpdateTime, BlogDraft::getId)
                 .last("LIMIT 1");
         BlogDraft draft = blogDraftMapper.selectOne(wrapper);
 
@@ -594,85 +486,45 @@ public class PostQueryServiceImpl extends ServiceImpl<BlogPostMapper, BlogPost> 
     @Override
     @Cacheable(value = CaffeineCacheConfig.CATEGORY_CACHE,
             key = "'postTags:' + (#postIds == null ? 'empty' : #postIds.toString())")
+    @Transactional(readOnly = true)
     public Map<Long, List<PostDetailResponse.TagVO>> getTagsMapByPostIds(List<Long> postIds) {
         if (postIds == null || postIds.isEmpty()) {
             return Collections.emptyMap();
         }
 
-        LambdaQueryWrapper<BlogPostTag> postTagWrapper = new LambdaQueryWrapper<>();
-        postTagWrapper.in(BlogPostTag::getPostId, postIds);
-        List<BlogPostTag> postTags = blogPostTagMapper.selectList(postTagWrapper);
-
-        if (postTags == null || postTags.isEmpty()) {
-            return Collections.emptyMap();
-        }
-
-        List<Long> tagIds = postTags.stream()
-                .map(BlogPostTag::getTagId)
-                .distinct()
-                .collect(Collectors.toList());
-
-        List<BlogTag> tags = blogTagMapper.selectBatchIds(tagIds);
-        Map<Long, String> tagNameMap = tags.stream()
-                .collect(Collectors.toMap(BlogTag::getId, BlogTag::getName, (a, b) -> a));
-
-        return postTags.stream()
-                .collect(Collectors.groupingBy(
-                        BlogPostTag::getPostId,
-                        Collectors.mapping(tag -> {
-                            PostDetailResponse.TagVO tagVO = new PostDetailResponse.TagVO();
-                            tagVO.setId(tag.getTagId());
-                            tagVO.setName(tagNameMap.get(tag.getTagId()));
-                            return tagVO;
-                        }, Collectors.toList())
-                ));
+        return blogPostTagMapper.selectTagsForPosts(postIds).stream()
+                .collect(Collectors.groupingBy(PostTagRow::postId,
+                        Collectors.mapping(this::toTag, Collectors.toList())));
     }
 
     @Override
     @Cacheable(value = CaffeineCacheConfig.CATEGORY_CACHE, key = "'tagsByPost:' + #postId")
+    @Transactional(readOnly = true)
     public List<PostDetailResponse.TagVO> getTagsByPostId(Long postId) {
-        LambdaQueryWrapper<BlogPostTag> wrapper = new LambdaQueryWrapper<>();
-        wrapper.eq(BlogPostTag::getPostId, postId);
-        List<BlogPostTag> postTags = blogPostTagMapper.selectList(wrapper);
+        if (postId == null) return List.of();
+        return blogPostTagMapper.selectTagsForPosts(List.of(postId)).stream().map(this::toTag).toList();
+    }
 
-        if (postTags == null || postTags.isEmpty()) {
-            return new ArrayList<>();
-        }
-
-        List<Long> tagIds = postTags.stream()
-                .map(BlogPostTag::getTagId)
-                .collect(Collectors.toList());
-
-        List<BlogTag> tags = blogTagMapper.selectBatchIds(tagIds);
-
-        return tags.stream()
-                .map(tag -> {
-                    PostDetailResponse.TagVO tagVO = new PostDetailResponse.TagVO();
-                    tagVO.setId(tag.getId());
-                    tagVO.setName(tag.getName());
-                    return tagVO;
-                })
-                .collect(Collectors.toList());
+    private PostDetailResponse.TagVO toTag(PostTagRow row) {
+        PostDetailResponse.TagVO tag = new PostDetailResponse.TagVO();
+        tag.setId(row.tagId());
+        tag.setName(row.name());
+        return tag;
     }
 
     // ==================== Private helper methods ====================
 
-    private Map<Long, String> getTopicNamesMapByPostIds(List<Long> postIds, List<BlogPost> posts) {
-        Map<Long, String> map = new HashMap<>();
-        List<Long> allTopicIds = new ArrayList<>();
-        for (BlogPost post : posts) {
-            if (post.getTopicIds() != null && !post.getTopicIds().isEmpty()) {
-                allTopicIds.addAll(BlogPost.parseTopicIds(post.getTopicIds()));
-            }
+    private Map<Long, String> getTopicNames(List<BlogPost> posts) {
+        // 卡片和详情只展示首个话题。即使文章关联多个话题，也只查一页实际需要的 id。
+        List<Long> ids = posts.stream().map(BlogPost::getTopicId).filter(Objects::nonNull).distinct().toList();
+        if (ids.isEmpty()) {
+            return Collections.emptyMap();
         }
-        if (allTopicIds.isEmpty()) {
-            return map;
-        }
-        List<Topic> topics = topicService.listByIds(allTopicIds.stream().distinct().collect(Collectors.toList()));
-        // 过滤掉已禁用的话题
-        return topics.stream()
-                .filter(t -> t.getStatus() != null && t.getStatus() == 1)
-                .collect(Collectors.toMap(Topic::getId, Topic::getName, (a, b) -> a));
+        return topicService.list(new LambdaQueryWrapper<Topic>()
+                        .select(Topic::getId, Topic::getName)
+                        .eq(Topic::getStatus, 1)
+                        .in(Topic::getId, ids)).stream()
+                .collect(Collectors.toMap(Topic::getId, Topic::getName));
     }
 
     private void setCommonPostFields(PostListResponse response, BlogPost post, SysUser user, List<PostDetailResponse.TagVO> tags, String topicName) {
@@ -689,10 +541,7 @@ public class PostQueryServiceImpl extends ServiceImpl<BlogPostMapper, BlogPost> 
         response.setCreateTime(post.getCreateTime());
         response.setPinnedAt(post.getPinnedAt());
         response.setCoverImage(post.getCoverUrl());
-        if (post.getTopicIds() != null && !post.getTopicIds().isEmpty()) {
-            List<Long> ids = BlogPost.parseTopicIds(post.getTopicIds());
-            response.setTopicId(ids.isEmpty() ? null : ids.get(0));
-        }
+        response.setTopicId(post.getTopicId());
         response.setTopicName(topicName);
 
         if (user != null) {
@@ -798,8 +647,11 @@ public class PostQueryServiceImpl extends ServiceImpl<BlogPostMapper, BlogPost> 
     }
 
     @Override
+    @Transactional(readOnly = true)
     public Map<String, AdjacentPostVO> getAdjacentPosts(Long postId) {
-        BlogPost current = getById(postId);
+        BlogPost current = getOne(new LambdaQueryWrapper<BlogPost>()
+                .select(BlogPost::getId, BlogPost::getCreateTime)
+                .eq(BlogPost::getId, postId));
         if (current == null || current.getCreateTime() == null) {
             return Collections.emptyMap();
         }
@@ -819,6 +671,7 @@ public class PostQueryServiceImpl extends ServiceImpl<BlogPostMapper, BlogPost> 
      */
     private AdjacentPostVO findAdjacent(LocalDateTime created, Long currentId, boolean newer) {
         LambdaQueryWrapper<BlogPost> wrapper = new LambdaQueryWrapper<BlogPost>()
+                .select(BlogPost::getId, BlogPost::getTitle)
                 .eq(BlogPost::getStatus, PostStatus.PUBLISHED.getValue())
                 .ne(BlogPost::getId, currentId);
 
@@ -861,7 +714,9 @@ public class PostQueryServiceImpl extends ServiceImpl<BlogPostMapper, BlogPost> 
     @Override
     @Transactional(readOnly = true)
     public List<RelatedPostVO> getRelatedPosts(Long postId) {
-        BlogPost current = getById(postId);
+        BlogPost current = getOne(new LambdaQueryWrapper<BlogPost>()
+                .select(BlogPost::getId, BlogPost::getStatus)
+                .eq(BlogPost::getId, postId));
         if (current == null) {
             // 与 getPostDetail 同一套 404 语义
             throw new BusinessException(404, "文章不存在");
@@ -871,58 +726,12 @@ public class PostQueryServiceImpl extends ServiceImpl<BlogPostMapper, BlogPost> 
             return Collections.emptyList();
         }
 
-        // 复用既有标签查询取当前文章的标签；再按 blog_post_tag 找共享这些标签的其他文章。
-        // BlogPostTag 带 @TableLogic，selectList 自动过滤 is_deleted=0，与全库语义一致。
-        LinkedHashMap<Long, Integer> sharedTagCounts = new LinkedHashMap<>();
-        List<PostDetailResponse.TagVO> ownTags = self.getTagsByPostId(postId);
-        if (ownTags != null && !ownTags.isEmpty()) {
-            List<Long> ownTagIds = ownTags.stream()
-                    .map(PostDetailResponse.TagVO::getId)
-                    .filter(Objects::nonNull)
-                    .collect(Collectors.toList());
-            if (!ownTagIds.isEmpty()) {
-                List<BlogPostTag> relations = blogPostTagMapper.selectList(new LambdaQueryWrapper<BlogPostTag>()
-                        .in(BlogPostTag::getTagId, ownTagIds)
-                        .ne(BlogPostTag::getPostId, postId));
-                for (BlogPostTag relation : relations) {
-                    if (relation.getPostId() != null) {
-                        sharedTagCounts.merge(relation.getPostId(), 1, Integer::sum);
-                    }
-                }
-            }
-        }
-
+        // 只取排名靠前的公开文章，不把所有共用标签的文章及正文读回内存。
         List<RelatedPostVO> result = new ArrayList<>(RELATED_POST_LIMIT);
         List<Long> pickedIds = new ArrayList<>(RELATED_POST_LIMIT);
-        if (!sharedTagCounts.isEmpty()) {
-            // 共享标签数降序，同数按 id 降序（新文章优先的近因代理）
-            List<Map.Entry<Long, Integer>> ranked = new ArrayList<>(sharedTagCounts.entrySet());
-            ranked.sort((a, b) -> {
-                int byCount = Integer.compare(b.getValue(), a.getValue());
-                return byCount != 0 ? byCount : Long.compare(b.getKey(), a.getKey());
-            });
-            List<Long> rankedIds = ranked.stream()
-                    .map(Map.Entry::getKey)
-                    .collect(Collectors.toList());
-            // 候选只取已发布（status=1）；BlogPost 带 @TableLogic，逻辑删除自动过滤。
-            // 先过滤再排序取前 5：草稿/已删除的候选不能占用排名席位，否则一篇草稿
-            // 会把有效候选挤出前 5。个人博客量级下 rankedIds 规模有限，IN 查询可承受。
-            Map<Long, BlogPost> postMap = list(new LambdaQueryWrapper<BlogPost>()
-                            .eq(BlogPost::getStatus, PostStatus.PUBLISHED.getValue())
-                            .in(BlogPost::getId, rankedIds))
-                    .stream()
-                    .collect(Collectors.toMap(BlogPost::getId, p -> p, (a, b) -> a));
-            for (Long id : rankedIds) {
-                BlogPost candidate = postMap.get(id);
-                if (candidate == null) {
-                    continue; // 草稿/已删除/取数瞬间下架的候选不占席位，直接跳过
-                }
-                result.add(toRelatedPostVO(candidate));
-                pickedIds.add(id);
-                if (result.size() >= RELATED_POST_LIMIT) {
-                    break;
-                }
-            }
+        for (BlogPost candidate : blogPostTagMapper.selectRelatedPosts(postId, RELATED_POST_LIMIT)) {
+            result.add(toRelatedPostVO(candidate));
+            pickedIds.add(candidate.getId());
         }
 
         // 不足 5 篇：用最新已发布文章补齐（排除当前篇与已入选的）
@@ -931,6 +740,8 @@ public class PostQueryServiceImpl extends ServiceImpl<BlogPostMapper, BlogPost> 
             excluded.add(postId); // notIn 列表永不空（至少含当前篇），不会生成非法 SQL
             int need = RELATED_POST_LIMIT - result.size();
             List<BlogPost> filler = page(new Page<>(1, need, false), new LambdaQueryWrapper<BlogPost>()
+                            .select(BlogPost::getId, BlogPost::getTitle, BlogPost::getSummary,
+                                    BlogPost::getCoverUrl, BlogPost::getCreateTime)
                             .eq(BlogPost::getStatus, PostStatus.PUBLISHED.getValue())
                             .notIn(BlogPost::getId, excluded)
                             .orderByDesc(BlogPost::getCreateTime)

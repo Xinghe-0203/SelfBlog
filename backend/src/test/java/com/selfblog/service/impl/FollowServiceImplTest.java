@@ -74,6 +74,20 @@ class FollowServiceImplTest {
     }
 
     @Test
+    @DisplayName("状态查询预热后，关注、取消和恢复都能读到最新结果")
+    void statusReflectsEveryTransitionAfterRead() {
+        Long target = userB.getId();
+        Long actor = userA.getId();
+        assertFalse(followService.isFollowing(target, actor));
+        followService.follow(target, actor);
+        assertTrue(followService.isFollowing(target, actor));
+        followService.unfollow(target, actor);
+        assertFalse(followService.isFollowing(target, actor));
+        followService.follow(target, actor);
+        assertTrue(followService.isFollowing(target, actor));
+    }
+
+    @Test
     @DisplayName("关注用户成功")
     void follow_Success() {
         FollowStatusVO result = followService.follow(userB.getId(), userA.getId());

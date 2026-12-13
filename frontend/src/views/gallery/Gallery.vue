@@ -27,12 +27,16 @@ const error = ref('')
 const albumError = ref('')
 const lightboxIndex = ref(-1)
 const failedCovers = ref(new Set<number>())
-const photoUrls = computed(() =>
-  (selectedAlbum.value?.photos || []).map((photo) => getSafeImageUrl(photo.imageUrl, ''))
-)
-const photoCaptions = computed(() =>
-  (selectedAlbum.value?.photos || []).map((photo) => photo.caption || '')
-)
+// 缩略图、灯箱与图注共用同一份有效照片，避免空地址占位或点击后索引错位。
+const photos = computed(() => {
+  if (!selectedAlbum.value || selectedAlbum.value.locked) return []
+  return (selectedAlbum.value.photos || []).flatMap((photo) => {
+    const imageUrl = getSafeImageUrl(photo.imageUrl, '')
+    return imageUrl ? [{ ...photo, imageUrl }] : []
+  })
+})
+const photoUrls = computed(() => photos.value.map((photo) => photo.imageUrl))
+const photoCaptions = computed(() => photos.value.map((photo) => photo.caption || ''))
 let revision = 0
 
 async function loadAlbums(): Promise<void> {
@@ -202,9 +206,9 @@ onBeforeUnmount(() => {
             重试
           </button>
         </div>
-        <div v-else-if="selectedAlbum.photos?.length" class="photo-grid">
+        <div v-else-if="photos.length" class="photo-grid">
           <button
-            v-for="(photo, index) in selectedAlbum.photos"
+            v-for="(photo, index) in photos"
             :key="photo.id"
             type="button"
             class="photo-tile"

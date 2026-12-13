@@ -109,6 +109,21 @@ describe('search typeahead suggestions', () => {
     expect(postApi.getSearchSuggestions).toHaveBeenCalledTimes(1)
   })
 
+  it('starts ArrowUp at the last suggestion and leaves composition keys to the IME', async () => {
+    useDebounceFakeTimers()
+    const { wrapper } = await setupSearch()
+    const input = wrapper.get('#article-search')
+    await input.setValue('vue')
+    await vi.advanceTimersByTimeAsync(300)
+    await flushPromises()
+    await input.trigger('keydown', { key: 'ArrowUp' })
+    expect(input.attributes('aria-activedescendant')).toBe('article-search-option-1')
+    await input.trigger('keydown', { key: 'ArrowDown', isComposing: true })
+    await input.trigger('keydown', { key: 'Enter', isComposing: true })
+    expect(input.attributes('aria-activedescendant')).toBe('article-search-option-1')
+    expect(postApi.advancedSearch).not.toHaveBeenCalled()
+  })
+
   it('wraps the active index at both ends of the list', async () => {
     useDebounceFakeTimers()
     const { wrapper } = await setupSearch()
@@ -227,6 +242,46 @@ describe('search input focus', () => {
 })
 
 describe('page query sync with the route (and the navbar search)', () => {
+  it('clears an in-flight search when the route returns to the empty search page', async () => {
+    let rejectOld!: (error: Error) => void
+    vi.mocked(postApi.advancedSearch).mockReturnValueOnce(
+      new Promise((_, reject) => {
+        rejectOld = reject
+      })
+    )
+    const { wrapper, router } = await setupSearch('first')
+    await router.push('/search')
+    await flushPromises()
+    await wrapper.get('#article-search').setValue('next')
+    expect(wrapper.get('button[type="submit"]').attributes('disabled')).toBeUndefined()
+    expect(wrapper.find('.search-prompt').exists()).toBe(true)
+    rejectOld(new Error('late'))
+    await flushPromises()
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+  })
+
+  it('does not reopen old suggestions during debounce or after route navigation', async () => {
+    useDebounceFakeTimers()
+    let finish!: (result: ReturnType<typeof response<string[]>>) => void
+    vi.mocked(postApi.getSearchSuggestions).mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve
+      })
+    )
+    const { wrapper, router } = await setupSearch()
+    const input = wrapper.get('#article-search')
+    await input.setValue('old')
+    await vi.advanceTimersByTimeAsync(300)
+    await input.setValue('new')
+    finish(response(['旧联想']))
+    await flushPromises()
+    expect(wrapper.find('[role="listbox"]').exists()).toBe(false)
+    await router.push('/search?q=committed')
+    await vi.advanceTimersByTimeAsync(350)
+    await flushPromises()
+    expect(postApi.getSearchSuggestions).toHaveBeenCalledTimes(1)
+  })
+
   it('initializes the page input from route.query.q at mount', async () => {
     const { wrapper } = await setupSearch('hello')
     expect((wrapper.get('#article-search').element as HTMLInputElement).value).toBe('hello')

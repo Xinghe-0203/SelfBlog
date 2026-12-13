@@ -1,6 +1,7 @@
 package com.selfblog.service.ai;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.selfblog.common.exception.BusinessException;
 import com.selfblog.entity.BlogComment;
@@ -101,6 +102,7 @@ public class AiModerationService {
         List<GuestComment> comments = guestCommentMapper.selectList(
                 new LambdaQueryWrapper<GuestComment>()
                         .eq(GuestComment::getStatus, 1)
+                        .isNull(GuestComment::getParentId)
                         .orderByDesc(GuestComment::getCreateTime)
                         // 同一秒落库的留言 create_time 会完全相同，补 id 兜底保证扫描顺序稳定
                         .orderByDesc(GuestComment::getId)
@@ -142,7 +144,7 @@ public class AiModerationService {
                 return;
             }
             GuestComment comment = guestCommentMapper.selectById(commentId);
-            if (comment == null) {
+            if (comment == null || comment.getParentId() != null || !Integer.valueOf(1).equals(comment.getStatus())) {
                 return;
             }
             SeoLlmConfig config = availability.usableOrNull();
@@ -155,16 +157,24 @@ public class AiModerationService {
             if ("pass".equals(verdict.getVerdict())) {
                 return;
             }
-            GuestComment update = new GuestComment();
-            update.setId(commentId);
-            update.setStatus(STATUS_PENDING);
-            guestCommentMapper.updateById(update);
+            if (!markPendingIfStillPublic(commentId)) {
+                return;
+            }
             log.info("[AI] 留言 {} 自动审核结论 {}，已改为待审，原因：{}",
                     commentId, verdict.getVerdict(), verdict.getReason());
         } catch (Exception e) {
             log.warn("[AI] 留言 {} 自动审核失败（已忽略，不影响留言）：{}",
                     commentId, safeReason(e));
         }
+    }
+
+    /** 模型调用期间管理员可能已隐藏、标记垃圾或删除留言，不能用迟到的结果覆盖人工处理。 */
+    boolean markPendingIfStillPublic(Long commentId) {
+        return guestCommentMapper.update(null, new LambdaUpdateWrapper<GuestComment>()
+                .eq(GuestComment::getId, commentId)
+                .eq(GuestComment::getStatus, 1)
+                .isNull(GuestComment::getParentId)
+                .set(GuestComment::getStatus, STATUS_PENDING)) > 0;
     }
 
     /** 调模型并把输出归一化成契约允许的取值。 */

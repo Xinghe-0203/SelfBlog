@@ -106,7 +106,7 @@ class VisitorDashboardSummaryTest {
         };
         for (Object[] post : posts) {
             jdbc.update("INSERT INTO blog_post(id, user_id, title, content, status, is_deleted, create_time, view_count) "
-                    + "VALUES(?, 1, '看板文章', 'x', ?, ?, TIMESTAMP '2026-10-01 08:00:00', ?)",
+                    + "VALUES(?, 1, '看板文章', 'x', ?, ?, '2026-10-01 08:00:00', ?)",
                     post[0], post[1], post[2], post[3]);
         }
     }

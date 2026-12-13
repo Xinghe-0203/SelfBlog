@@ -368,7 +368,7 @@ public class SysUserServiceImpl extends ServiceImpl<SysUserMapper, SysUser> impl
         String refreshToken = jwtUtils.generateRefreshToken(verifiedUser.getId(), verifiedUser.getUsername(), verifiedUser.getRole(), credentialVersion);
 
         // 注册设备Token
-        jwtUtils.registerDeviceToken(verifiedUser.getId(), token);
+        jwtUtils.registerDeviceToken(verifiedUser.getId(), token, refreshToken);
 
         log.info("用户登录成功: username={}, userId={}, email={}", verifiedUser.getUsername(), verifiedUser.getId(),
                 verifiedUser.getEmail() != null ? StringMaskUtils.maskEmail(verifiedUser.getEmail()) : "未设置");
@@ -557,11 +557,25 @@ public class SysUserServiceImpl extends ServiceImpl<SysUserMapper, SysUser> impl
             throw new BusinessException(400, "个人简介不能超过200字符");
         }
 
-        // 获取用户
-        SysUser user = this.getById(userId);
-        if (user == null) {
-            throw new BusinessException(404, "用户不存在");
+        if (email != null && email.length() > 100) {
+            throw new BusinessException(400, "邮箱长度不能超过100字符");
         }
+
+        // 纯文本清理可能将 & 等符号转成实体；不截断内容，按实际写入值检查列宽。
+        String cleanNickname = htmlSanitizer.sanitizePlainText(nickname.trim());
+        String cleanBio = bio == null ? null : htmlSanitizer.sanitizePlainText(bio);
+        if (cleanNickname.isBlank() || cleanNickname.length() > 50) {
+            throw new BusinessException(400, "处理后的昵称长度必须在1-50字符之间");
+        }
+        if (cleanBio != null && cleanBio.length() > 500) {
+            throw new BusinessException(400, "处理后的个人简介过长，请减少特殊字符");
+        }
+
+        // 只写此次提交的资料字段，避免整行回写覆盖并发的账号状态、头像和计数变动。
+        LambdaUpdateWrapper<SysUser> changes = new LambdaUpdateWrapper<SysUser>()
+                .eq(SysUser::getId, userId)
+                .set(SysUser::getNickname, cleanNickname)
+                .set(SysUser::getUpdateTime, LocalDateTime.now());
 
         // 检查邮箱唯一性（如果提供了新邮箱）
         if (email != null && !email.trim().isEmpty()) {
@@ -571,14 +585,14 @@ public class SysUserServiceImpl extends ServiceImpl<SysUserMapper, SysUser> impl
             if (this.count(emailWrapper) > 0) {
                 throw new BusinessException(400, "邮箱已被使用");
             }
-            user.setEmail(email);
+            changes.set(SysUser::getEmail, email);
         }
-
-        user.setNickname(htmlSanitizer.sanitizePlainText(nickname.trim()));
         if (bio != null) {
-            user.setBio(htmlSanitizer.sanitizePlainText(bio));
+            changes.set(SysUser::getBio, cleanBio);
         }
-        this.updateById(user);
+        if (!update(changes)) {
+            throw new BusinessException(404, "用户不存在");
+        }
         log.info("用户资料更新成功: userId={}", userId);
     }
 
@@ -637,24 +651,13 @@ public class SysUserServiceImpl extends ServiceImpl<SysUserMapper, SysUser> impl
             throw new BusinessException(400, "用户ID不能为空");
         }
 
-        SysUser user = this.getById(userId);
-        if (user == null) {
-            throw new BusinessException(404, "用户不存在");
-        }
-
         // 不能操作自己
         Long currentUserId = SecurityUtils.getCurrentUserIdOrNull();
         if (currentUserId != null && currentUserId.equals(userId)) {
             throw new BusinessException(400, "不能操作自己的账号");
         }
 
-        // 不能操作其他管理员
-        if ("admin".equals(user.getRole())) {
-            throw new BusinessException(400, "不能操作管理员账号");
-        }
-
-        user.setStatus(ban ? 0 : 1);
-        this.updateById(user);
+        changeStatus(userId, ban ? UserStatus.DISABLED.getValue() : UserStatus.NORMAL.getValue());
         log.info("用户{}: userId={}", ban ? "已封禁" : "已解封", userId);
     }
 
@@ -664,20 +667,34 @@ public class SysUserServiceImpl extends ServiceImpl<SysUserMapper, SysUser> impl
         if (Objects.equals(userId, adminId)) {
             throw new BusinessException(400, "不能修改自己的账号状态");
         }
-        SysUser user = this.getById(userId);
+        if (status == null || UserStatus.fromValue(status) == null) {
+            throw new BusinessException(400, "用户状态无效");
+        }
+        Integer previousStatus = changeStatus(userId, status);
+        log.info("管理员修改用户状态: adminId={}, targetUserId={}, previousStatus={}, newStatus={}",
+                adminId, userId, previousStatus, status);
+    }
+
+    private Integer changeStatus(Long userId, int status) {
+        SysUser user = getOne(new LambdaQueryWrapper<SysUser>()
+                .select(SysUser::getRole, SysUser::getStatus)
+                .eq(SysUser::getId, userId));
         if (user == null) {
             throw new BusinessException(404, "用户不存在");
         }
         if ("admin".equals(user.getRole())) {
-            throw new BusinessException(400, "不能修改其他管理员的账号状态");
+            throw new BusinessException(400, "不能操作管理员账号");
         }
-
-        int previousStatus = user.getStatus();
-        user.setStatus(status);
-        this.updateById(user);
-
-        log.info("管理员修改用户状态: adminId={}, targetUserId={}, previousStatus={}, newStatus={}",
-                adminId, userId, previousStatus, status);
+        // 写入时再次约束角色与原状态，不覆盖其他管理员的并发变更。
+        if (!update(new LambdaUpdateWrapper<SysUser>()
+                .eq(SysUser::getId, userId)
+                .ne(SysUser::getRole, "admin")
+                .eq(SysUser::getStatus, user.getStatus())
+                .set(SysUser::getStatus, status)
+                .set(SysUser::getUpdateTime, LocalDateTime.now()))) {
+            throw new BusinessException(409, "账号状态已变化，请刷新重试");
+        }
+        return user.getStatus();
     }
 
     @Override

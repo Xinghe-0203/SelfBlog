@@ -153,6 +153,52 @@ class PostRevisionServiceTest {
         assertEquals(1, postRevisionService.listRevisions(postId).size());
     }
 
+    @Test
+    @DisplayName("只清空标签也记修订，并可恢复原关联")
+    void clearingOnlyTagsCanBeUndone() {
+        PostCreateRequest original = request(null, "标题", "正文");
+        original.setTagNames(List.of("修订标签"));
+        Long id = blogPostService.createPost(original, AUTHOR, true);
+        PostCreateRequest clear = request(id, "标题", "正文");
+        clear.setTagIds(List.of());
+        blogPostService.updatePost(clear, AUTHOR, true);
+
+        List<PostRevisionVO> history = postRevisionService.listRevisions(id);
+        assertEquals(1, history.size());
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM blog_post_tag WHERE post_id = ? AND is_deleted = 0", Integer.class, id));
+        blogPostService.restoreRevision(id, history.get(0).getId(), AUTHOR, true);
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM blog_post_tag WHERE post_id = ? AND is_deleted = 0", Integer.class, id));
+    }
+
+    @Test
+    @DisplayName("普通编辑省略摘要、分类，保持原字段且不产生多余修订")
+    void omittedSummaryAndCategoryArePreserved() {
+        PostCreateRequest initial = request(null, "标题", "正文");
+        initial.setSummary("原摘要");
+        initial.setCategory("原分类");
+        long id = blogPostService.createPost(initial, AUTHOR, true);
+        PostCreateRequest partial = request(id, "标题", "正文");
+        partial.setCategory(null);
+        blogPostService.updatePost(partial, AUTHOR, false);
+        assertEquals("原摘要", blogPostService.getById(id).getSummary());
+        assertEquals("原分类", blogPostService.getById(id).getCategory());
+        assertTrue(postRevisionService.listRevisions(id).isEmpty());
+    }
+
+    @Test
+    @DisplayName("管理员代恢复时按旧稿清空摘要，并把恢复操作归到管理员")
+    void restoringNullSummaryPreservesRealOperator() {
+        long id = createPost("标题", "正文");
+        PostCreateRequest edit = request(id, "标题", "正文");
+        edit.setSummary("后来补的摘要");
+        blogPostService.updatePost(edit, AUTHOR, true);
+        long revision = postRevisionService.listRevisions(id).get(0).getId();
+        long admin = AUTHOR + 1;
+        blogPostService.restoreRevision(id, revision, admin, true);
+        assertNull(jdbc.queryForObject("SELECT summary FROM blog_post WHERE id = ?", String.class, id));
+        assertEquals(admin, postRevisionService.listRevisions(id).get(0).getCreatedBy());
+    }
+
     // ------------------------------------------------------------------
     // helpers
     // ------------------------------------------------------------------

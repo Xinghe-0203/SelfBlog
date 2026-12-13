@@ -226,6 +226,41 @@ describe('Navbar', () => {
     expect(document.activeElement).toBe(wrapper.get('.search-panel input').element)
   })
 
+  it('keeps a focused mobile search and its text when the keyboard reduces viewport height', async () => {
+    const wrapper = mountNavbar()
+    await wrapper.get('.search-toggle').trigger('click')
+    const input = wrapper.get<HTMLInputElement>('.search-panel input')
+    await input.setValue('新文章')
+    vi.stubGlobal('innerHeight', 320)
+    window.dispatchEvent(new Event('resize'))
+    flushFrame()
+    await nextTick()
+    expect(document.activeElement).toBe(input.element)
+    expect(input.element.value).toBe('新文章')
+    vi.stubGlobal('innerWidth', 1440)
+    window.dispatchEvent(new Event('resize'))
+    flushFrame()
+    await nextTick()
+    expect(wrapper.find('.search-panel').exists()).toBe(false)
+  })
+
+  it('dismisses a disclosure when Tab reaches the article without stealing focus back', async () => {
+    const wrapper = mountNavbar()
+    const outside = document.createElement('a')
+    outside.href = '/archives'
+    document.body.appendChild(outside)
+    try {
+      await wrapper.get('.menu-toggle').trigger('click')
+      expect(document.activeElement).toBe(wrapper.get('.mobile-panel input').element)
+      outside.focus()
+      await nextTick()
+      expect(wrapper.find('.mobile-panel').exists()).toBe(false)
+      expect(document.activeElement).toBe(outside)
+    } finally {
+      outside.remove()
+    }
+  })
+
   it('closes on Escape and restores the opening button focus', async () => {
     const wrapper = mountNavbar()
     const trigger = wrapper.get<HTMLButtonElement>('.menu-toggle')

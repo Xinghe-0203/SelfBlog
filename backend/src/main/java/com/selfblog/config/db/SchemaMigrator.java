@@ -125,20 +125,25 @@ public final class SchemaMigrator {
             try {
                 for (Migration migration : migrations) {
                     if (applied.contains(migration.version())) continue;
-                    apply(connection, dialect, migration);
-                    record(connection, migration);
-                    // 每个版本单独提交：登记行与它的 DDL 在同一个事务里落地（MySQL 的 DDL 隐式提交，
-                    // 登记行则由这次 commit 落地）。中途失败时不会留下「已登记但没执行」的版本。
+                    if (!applyVersion(connection, dialect, migration)) {
+                        applied.add(migration.version());
+                        continue;
+                    }
                     connection.commit();
                     newlyApplied.add(migration.version());
                     log.info("[SchemaMigrator] 版本 {} 已应用：{}", migration.version(), migration.description());
                 }
-            } catch (SQLException | RuntimeException e) {
-                rollbackQuietly(connection);
+            } catch (SQLException | RuntimeException | Error e) {
+                // setAutoCommit(true) 会隐式提交。失败后只能回滚并关闭连接，不能把
+                // SQLite 预占的版本和半成品 DDL 当作成功提交，也不能覆盖原始异常。
+                try {
+                    connection.rollback();
+                } catch (SQLException rollbackFailure) {
+                    e.addSuppressed(rollbackFailure);
+                }
                 throw e;
-            } finally {
-                connection.setAutoCommit(previousAutoCommit);
             }
+            connection.setAutoCommit(previousAutoCommit);
             if (newlyApplied.isEmpty()) {
                 log.info("[SchemaMigrator] {} 上没有待执行的迁移（已登记 {} 个版本）", dialect, applied.size());
             } else {
@@ -225,6 +230,10 @@ public final class SchemaMigrator {
                 if (alreadyApplied(connection, dialect)) return;
                 throw e;
             }
+            // SQLite / H2 的 IF NOT EXISTS 遇到其他表上的同名索引也会静默跳过。
+            if (!alreadyApplied(connection, dialect)) {
+                throw new SQLException("DDL 执行后未找到目标列或索引，请检查表名和索引归属：" + sql(dialect));
+            }
         }
 
         @Override
@@ -248,6 +257,30 @@ public final class SchemaMigrator {
                 throw new IllegalStateException("迁移必须按版本号升序登记，版本 " + migration.version() + " 出现在 " + previous + " 之后");
             }
             previous = migration.version();
+        }
+    }
+
+    /**
+     * SQLite 在同一事务里先争取版本，再执行 DDL，避免两个 DEFERRED 事务都先读元数据、
+     * 随后升级为写事务时发生 SQLITE_BUSY_SNAPSHOT。登记与 DDL 一起提交或回滚。
+     * MySQL / H2 的 DDL 会隐式提交，只能先执行幂等步骤，最后再尝试登记。
+     */
+    private static boolean applyVersion(Connection connection, Dialect dialect, Migration migration) throws SQLException {
+        if (dialect == Dialect.SQLITE && !record(connection, dialect, migration)) {
+            connection.rollback();
+            return false;
+        }
+        apply(connection, dialect, migration);
+        if (dialect == Dialect.SQLITE) return true;
+        try {
+            return record(connection, dialect, migration);
+        } catch (SQLException e) {
+            // 只在登记语句的唯一键冲突时复核，不吞掉迁移步骤本身的失败。
+            boolean duplicate = dialect == Dialect.MYSQL ? e.getErrorCode() == 1062 : "23505".equals(e.getSQLState());
+            if (!duplicate) throw e;
+            connection.rollback();
+            if (!appliedVersions(connection).contains(migration.version())) throw e;
+            return false;
         }
     }
 
@@ -287,21 +320,17 @@ public final class SchemaMigrator {
         return applied;
     }
 
-    private static void record(Connection connection, Migration migration) throws SQLException {
+    private static boolean record(Connection connection, Dialect dialect, Migration migration) throws SQLException {
+        String onConflict = dialect == Dialect.SQLITE ? " ON CONFLICT(version) DO NOTHING" : "";
         try (PreparedStatement statement = connection.prepareStatement(
-                "INSERT INTO " + HISTORY_TABLE + " (version, description, applied_at) VALUES (?, ?, ?)")) {
+                "INSERT INTO " + HISTORY_TABLE + " (version, description, applied_at) VALUES (?, ?, ?)" + onConflict)) {
             statement.setInt(1, migration.version());
             statement.setString(2, migration.description());
             statement.setObject(3, LocalDateTime.now());
-            statement.executeUpdate();
-        }
-    }
-
-    private static void rollbackQuietly(Connection connection) {
-        try {
-            connection.rollback();
-        } catch (SQLException e) {
-            log.warn("[SchemaMigrator] 回滚失败（迁移本身已失败，忽略）: {}", e.getMessage());
+            int affected = statement.executeUpdate();
+            if (affected == 1) return true;
+            if (dialect == Dialect.SQLITE && affected == 0) return false;
+            throw new SQLException("登记迁移版本 " + migration.version() + " 时影响行数异常：" + affected);
         }
     }
 
@@ -330,11 +359,12 @@ public final class SchemaMigrator {
                             + " AND LOWER(TABLE_NAME) = ?", table) > 0;
             case H2 -> count(connection,
                     "SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES"
-                            + " WHERE UPPER(TABLE_NAME) = ?", table.toUpperCase(Locale.ROOT)) > 0;
+                            + " WHERE TABLE_SCHEMA = CURRENT_SCHEMA() AND UPPER(TABLE_NAME) = ?", table.toUpperCase(Locale.ROOT)) > 0;
         };
     }
 
-    static boolean columnExists(Connection connection, Dialect dialect, String table, String column) throws SQLException {        requireIdentifier(table, "表名");
+    static boolean columnExists(Connection connection, Dialect dialect, String table, String column) throws SQLException {
+        requireIdentifier(table, "表名");
         requireIdentifier(column, "列名");
         switch (dialect) {
             case SQLITE -> {
@@ -353,9 +383,8 @@ public final class SchemaMigrator {
             }
             case H2 -> {
                 // H2 默认把不带引号的标识符折叠成大写；按大写比较，建表时是否加引号都能对上。
-                // 不带 schema 条件：误判「已存在」只会跳过一步，而误判「不存在」会让 ALTER 报重复列、启动失败。
                 return count(connection, "SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS"
-                                + " WHERE UPPER(TABLE_NAME) = ? AND UPPER(COLUMN_NAME) = ?",
+                                + " WHERE TABLE_SCHEMA = CURRENT_SCHEMA() AND UPPER(TABLE_NAME) = ? AND UPPER(COLUMN_NAME) = ?",
                         table.toUpperCase(Locale.ROOT), column.toUpperCase(Locale.ROOT)) > 0;
             }
         }
@@ -367,8 +396,8 @@ public final class SchemaMigrator {
         requireIdentifier(table, "表名");
         switch (dialect) {
             case SQLITE -> {
-                return count(connection, "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND LOWER(name) = ?",
-                        indexName) > 0;
+                return count(connection, "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index'"
+                                + " AND LOWER(tbl_name) = ? AND LOWER(name) = ?", table, indexName) > 0;
             }
             case MYSQL -> {
                 return count(connection, "SELECT COUNT(*) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE()"
@@ -376,7 +405,7 @@ public final class SchemaMigrator {
             }
             case H2 -> {
                 return count(connection, "SELECT COUNT(*) FROM INFORMATION_SCHEMA.INDEXES"
-                                + " WHERE UPPER(TABLE_NAME) = ? AND UPPER(INDEX_NAME) = ?",
+                                + " WHERE TABLE_SCHEMA = CURRENT_SCHEMA() AND UPPER(TABLE_NAME) = ? AND UPPER(INDEX_NAME) = ?",
                         table.toUpperCase(Locale.ROOT), indexName.toUpperCase(Locale.ROOT)) > 0;
             }
         }

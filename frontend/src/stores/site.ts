@@ -43,6 +43,12 @@ export interface SiteSettings {
   surfaceBlur: string
   /** 玻璃感总开关：`on` = 卡片半透明并带背景模糊；`off` = 全部实心（不透明度 100、无模糊）。 */
   glassMode: string
+  /** 仅 liquid + glassMode=on 应用高光和饱和度；旧站默认 classic。 */
+  glassStyle: string
+  glassHighlight: string
+  glassSaturation: string
+  /** 0 沿用 radiusScale，6–40 为独立于玻璃开关的自定义像素值。 */
+  glassCornerRadius: string
   /** 是否启用后台 LLM 辅助（SEO 生成等）；关闭时相关接口返回 400。 */
   llmEnabled: string
   /** OpenAI 兼容的 API 根地址（如 https://api.openai.com/v1）；服务端保存时去尾斜杠。 */
@@ -137,6 +143,10 @@ const defaults: SiteSettings = {
   surfaceOpacity: '88',
   surfaceBlur: '12',
   glassMode: 'on',
+  glassStyle: 'classic',
+  glassHighlight: '38',
+  glassSaturation: '135',
+  glassCornerRadius: '0',
   llmEnabled: 'false',
   llmBaseUrl: '',
   llmApiKey: '',
@@ -323,6 +333,37 @@ function clampNumber(raw: string | undefined, min: number, max: number, fallback
   const parsed = Number.parseFloat(String(raw ?? '').trim())
   if (!Number.isFinite(parsed)) return fallback
   return Math.min(max, Math.max(min, parsed))
+}
+
+/** 与后端整数文法保持一致，不把小数、单位或科学计数法截断为有效的自定义值。 */
+function glassInteger(raw: string, min: number, max: number, fallback: string): string {
+  const value = String(raw ?? '').trim()
+  if (!/^-?\d{1,9}$/.test(value)) return fallback
+  const n = Number(value)
+  return n >= min && n <= max ? String(n) : fallback
+}
+
+function applyGlassOptions(root: HTMLElement, settings: SiteSettings): void {
+  if (settings.glassMode === 'on' && settings.glassStyle === 'liquid') {
+    const highlight = glassInteger(settings.glassHighlight, 0, 100, defaults.glassHighlight)
+    const saturation = glassInteger(settings.glassSaturation, 100, 180, defaults.glassSaturation)
+    root.dataset.apGlass = 'liquid'
+    root.style.setProperty('--ap-glass-highlight', `${highlight}%`)
+    root.style.setProperty('--ap-glass-saturation', `${saturation}%`)
+  } else {
+    delete root.dataset.apGlass
+    root.style.removeProperty('--ap-glass-highlight')
+    root.style.removeProperty('--ap-glass-saturation')
+  }
+
+  const radius = glassInteger(settings.glassCornerRadius, 6, 40, defaults.glassCornerRadius)
+  if (radius !== '0') {
+    root.dataset.apCorner = 'custom'
+    root.style.setProperty('--ap-corner-radius', `${radius}px`)
+  } else {
+    delete root.dataset.apCorner
+    root.style.removeProperty('--ap-corner-radius')
+  }
 }
 
 /**
@@ -665,6 +706,7 @@ export const useSiteStore = defineStore('site', () => {
     // 外观深度自定义：必须在 root 早退之后写，且要在 surface* 之前/之后都无依赖，
     // 放在这里是为了与其它 #selfblog 变量同一个写入点，方便排查。
     applyCustomizations(root, settings.value)
+    applyGlassOptions(root, settings.value)
     root.style.setProperty('--site-primary', settings.value.themePrimaryColor || '#165DFF')
     root.style.setProperty(
       '--accent',

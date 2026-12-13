@@ -6,7 +6,8 @@ import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
 import { userApi } from '@/api/user'
 import { useLogger } from '@/utils/logger'
-import { encodeData, decodeData } from '@/utils/crypto'
+import { clearSessions, readSession, writeSession } from './authStorage'
+import { safeGetItem } from '@/utils/crypto'
 import { STORAGE_KEY_PREFIX } from '@/constants'
 import type { User, LoginRequest, ChangePasswordRequest } from '@/types'
 
@@ -21,14 +22,11 @@ export const useAuthStore = defineStore('auth', () => {
   const token = ref<string | null>(null)
   const refreshToken = ref<string | null>(null)
   const user = ref<User | null>(null)
-  const remember = ref(false)
+  const remember = ref(safeGetItem(STORAGE_KEY_PREFIX + 'remember') === 'true')
   const loading = ref(false)
-
-  try {
-    remember.value = localStorage.getItem(STORAGE_KEY_PREFIX + 'remember') === 'true'
-  } catch {
-    // storage unavailable
-  }
+  // 新登录/登出开启新的会话代次；同一会话轮换令牌不改变代次。
+  const sessionVersion = ref(0)
+  let loginAttempt = 0
 
   // 计算属性
   const isLoggedIn = computed(() => !!token.value && !!user.value)
@@ -38,84 +36,38 @@ export const useAuthStore = defineStore('auth', () => {
   const avatar = computed(() => user.value?.avatar)
   const nickname = computed(() => user.value?.nickname || user.value?.username)
 
-  // 保存到本地存储
   function saveToStorage(): void {
-    try {
-      const storage = remember.value ? localStorage : sessionStorage
-      const otherStorage = remember.value ? sessionStorage : localStorage
-      // 清除另一端存储的旧数据，防止切换"记住我"后残留旧token
-      otherStorage.removeItem(STORAGE_KEY_PREFIX + 'token')
-      otherStorage.removeItem(STORAGE_KEY_PREFIX + 'refreshToken')
-      otherStorage.removeItem(STORAGE_KEY_PREFIX + 'user')
-      if (token.value) {
-        storage.setItem(STORAGE_KEY_PREFIX + 'token', encodeData(token.value)!)
-      }
-      if (refreshToken.value) {
-        storage.setItem(STORAGE_KEY_PREFIX + 'refreshToken', encodeData(refreshToken.value)!)
-      }
-      if (user.value) {
-        storage.setItem(STORAGE_KEY_PREFIX + 'user', encodeData(user.value)!)
-      }
-    } catch (error) {
-      logger.warn('Failed to save to storage', { error: (error as Error).message })
-    }
+    if (!token.value || !user.value) return
+    writeSession({
+      token: token.value,
+      refreshToken: refreshToken.value,
+      user: user.value,
+      remember: remember.value
+    })
   }
 
-  // 清除所有本地存储中的认证数据
-  function clearStorage(): void {
-    try {
-      localStorage.removeItem(STORAGE_KEY_PREFIX + 'token')
-      localStorage.removeItem(STORAGE_KEY_PREFIX + 'refreshToken')
-      localStorage.removeItem(STORAGE_KEY_PREFIX + 'user')
-      localStorage.removeItem(STORAGE_KEY_PREFIX + 'remember')
-      localStorage.removeItem(STORAGE_KEY_PREFIX + 'token_fingerprint')
-      localStorage.removeItem(STORAGE_KEY_PREFIX + 'xsrf_token')
-      sessionStorage.removeItem(STORAGE_KEY_PREFIX + 'token')
-      sessionStorage.removeItem(STORAGE_KEY_PREFIX + 'refreshToken')
-      sessionStorage.removeItem(STORAGE_KEY_PREFIX + 'user')
-    } catch (error) {
-      logger.warn('Failed to clear storage', { error: (error as Error).message })
-    }
-  }
-
-  // 从本地存储恢复用户状态
   function restoreFromStorage(): void {
-    try {
-      const savedToken =
-        localStorage.getItem(STORAGE_KEY_PREFIX + 'token') ||
-        sessionStorage.getItem(STORAGE_KEY_PREFIX + 'token')
-      const savedRefreshToken =
-        localStorage.getItem(STORAGE_KEY_PREFIX + 'refreshToken') ||
-        sessionStorage.getItem(STORAGE_KEY_PREFIX + 'refreshToken')
-      const savedUser =
-        localStorage.getItem(STORAGE_KEY_PREFIX + 'user') ||
-        sessionStorage.getItem(STORAGE_KEY_PREFIX + 'user')
-      remember.value = localStorage.getItem(STORAGE_KEY_PREFIX + 'remember') === 'true'
-
-      const decodedToken = decodeData<string>(savedToken)
-      const decodedUser = decodeData<User>(savedUser)
-
-      if (decodedToken && decodedUser) {
-        token.value = decodedToken
-        refreshToken.value = decodeData(savedRefreshToken)
-        user.value = decodedUser
-        logger.info('Auth state restored from storage', { userId: user.value?.id })
-      } else {
-        logger.warn('Failed to decode stored auth data, clearing storage')
-        clearStorage()
-      }
-    } catch (error) {
-      logger.error('Failed to restore auth state', { error: (error as Error).message })
-      clearStorage()
+    const session = readSession()
+    if (!session) {
+      resetState()
+      return
     }
+    sessionVersion.value++
+    token.value = session.token
+    user.value = session.user
+    refreshToken.value = session.refreshToken
+    remember.value = session.remember
   }
 
-  // 重置所有状态并清除存储
   function resetState(): void {
+    loginAttempt++
+    loading.value = false
+    sessionVersion.value++
     user.value = null
     token.value = null
     refreshToken.value = null
-    clearStorage()
+    remember.value = false
+    clearSessions()
   }
 
   // 验证Token是否有效
@@ -146,9 +98,11 @@ export const useAuthStore = defineStore('auth', () => {
 
   // 用户登录
   async function login(credentials: LoginRequest): Promise<{ success: boolean; message?: string }> {
+    const attempt = ++loginAttempt
     loading.value = true
     try {
       const response = await userApi.login(credentials)
+      if (attempt !== loginAttempt) return { success: false, message: '登录请求已取消' }
       // 拦截器已经解过一层信封：`response` 就是 ApiResponse，`data` 即登录载荷（LoginResponse）。
       const loginData = response.data
 
@@ -164,10 +118,11 @@ export const useAuthStore = defineStore('auth', () => {
       } = loginData
 
       if (!newToken || !id) {
-        logger.error('Invalid login response structure', { loginData })
+        logger.error('Invalid login response structure')
         return { success: false, message: '登录失败，服务器响应异常' }
       }
 
+      sessionVersion.value++
       token.value = newToken
       refreshToken.value = newRefreshToken
       user.value = {
@@ -179,22 +134,7 @@ export const useAuthStore = defineStore('auth', () => {
         role
       }
 
-      if (credentials.remember) {
-        try {
-          localStorage.setItem(STORAGE_KEY_PREFIX + 'remember', 'true')
-        } catch (e) {
-          logger.warn('Failed to save remember preference', { error: (e as Error).message })
-        }
-        remember.value = true
-      } else {
-        try {
-          localStorage.removeItem(STORAGE_KEY_PREFIX + 'remember')
-        } catch (e) {
-          logger.warn('Failed to remove remember preference', { error: (e as Error).message })
-        }
-        remember.value = false
-      }
-
+      remember.value = Boolean(credentials.remember)
       saveToStorage()
       logger.info('Login successful', { userId: id, username: user.value.username })
 
@@ -208,19 +148,22 @@ export const useAuthStore = defineStore('auth', () => {
           '登录失败'
       }
     } finally {
-      loading.value = false
+      if (attempt === loginAttempt) loading.value = false
     }
   }
 
   // 用户登出
   async function logout(): Promise<void> {
+    loginAttempt++
+    loading.value = false
+    const version = sessionVersion.value
     const userId = user.value?.id
     try {
       await userApi.logout()
     } catch (e) {
       logger.warn('Backend logout failed', { error: (e as Error).message })
     }
-    resetState()
+    if (version === sessionVersion.value) resetState()
     logger.info('User logged out', { userId })
   }
 
@@ -256,6 +199,7 @@ export const useAuthStore = defineStore('auth', () => {
 
   return {
     token,
+    sessionVersion,
     refreshToken,
     user,
     remember,
@@ -269,7 +213,7 @@ export const useAuthStore = defineStore('auth', () => {
     nickname,
 
     saveToStorage,
-    clearStorage,
+    clearStorage: clearSessions,
     restoreFromStorage,
     resetState,
     validateToken,

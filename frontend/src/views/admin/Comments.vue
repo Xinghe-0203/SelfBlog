@@ -15,7 +15,7 @@
         >
           <Icon name="sparkle" :size="14" />{{ scanning ? '扫描中…' : '批量扫描' }}
         </button>
-        <select v-model="statusFilter" aria-label="按状态筛选" @change="load">
+        <select v-model="statusFilter" aria-label="按状态筛选" @change="changePage(1)">
           <option value="">全部状态</option>
           <option value="1">已展示</option>
           <option value="0">已隐藏</option>
@@ -54,7 +54,7 @@
             >{{ categoryName(category) }}</span
           >
         </div>
-        <div v-if="!comment.parentId" class="reply-box">
+        <div v-if="!comment.parentId && comment.status === 1" class="reply-box">
           <input
             v-model="replyDrafts[comment.id]"
             type="text"
@@ -118,6 +118,8 @@ import { publicInteractionApi, type GuestComment } from '@/api/public-interactio
 import { llmApi } from '@/api/llm'
 import { formatDate } from '@/utils'
 import { toast } from '@/utils/toast'
+import { apiErrorMessage } from '@/utils/apiError'
+import { useLatestRequest } from '@/composables/useLatestRequest'
 import { useConfirm } from '@/composables/useConfirm'
 import Icon from '@/components/common/Icon.vue'
 import type {
@@ -137,6 +139,7 @@ const statusFilter = ref('')
 const page = ref(1)
 const pages = ref(1)
 const { confirm, ConfirmDialog } = useConfirm()
+const { begin: beginListRequest } = useLatestRequest()
 
 /**
  * AI 审核结果只存在本地（后端不落库，也**不会**自动改评论状态）：
@@ -245,7 +248,8 @@ async function replyTo(comment: GuestComment) {
   }
 }
 
-async function load() {
+async function load(): Promise<void> {
+  const isLatest = beginListRequest()
   loading.value = true
   error.value = ''
   try {
@@ -254,12 +258,18 @@ async function load() {
       pageSize: 20,
       status: statusFilter.value === '' ? undefined : Number(statusFilter.value)
     })
-    comments.value = result.data?.records || []
+    if (!isLatest()) return
     pages.value = Math.max(1, result.data?.pages || 1)
+    // 审核可能移走当前筛选结果的最后一条，回到仍有记录的末页。
+    if (page.value > pages.value) {
+      page.value = pages.value
+      return load()
+    }
+    comments.value = result.data?.records || []
   } catch {
-    error.value = '评论列表暂时无法加载。'
+    if (isLatest()) error.value = '评论列表暂时无法加载。'
   } finally {
-    loading.value = false
+    if (isLatest()) loading.value = false
   }
 }
 
@@ -276,6 +286,7 @@ async function changeStatus(comment: GuestComment, status: number) {
     await publicInteractionApi.updateCommentStatus(comment.id, status)
     comment.status = status
     toast.success('评论状态已更新')
+    if (statusFilter.value !== '' || loading.value) await load()
   } catch {
     toast.error('更新失败，请重试')
   }
@@ -297,8 +308,8 @@ async function remove(comment: GuestComment) {
       page.value -= 1
     }
     await load()
-  } catch {
-    toast.error('删除失败，请重试')
+  } catch (err) {
+    toast.error(apiErrorMessage(err, '删除失败，请重试'))
   }
 }
 
