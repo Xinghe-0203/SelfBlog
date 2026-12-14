@@ -5,7 +5,7 @@
 
 **一个人写作，一个 JAR 部署。** SelfBlog 是为独立作者做的自托管博客。你可以把它放在 NAS、家用服务器或云服务器上，用自己的域名发文章、整理照片、与读者交流。读者不用注册，打开链接就能读，也能用订阅器追更。
 
-[快速开始](#快速开始) · [AI 写作与 SEO](#ai-写作与-seo) · [外观与首页](docs/appearance.md) · [部署与备份](backend/DEPLOY.md) · [完整文档](docs/README.md)
+[下载 JAR](https://github.com/Xinghe-0203/SelfBlog/releases/latest/download/selfblog.jar) · [快速开始](#快速开始) · [AI 写作与 SEO](#ai-写作与-seo) · [外观与首页](docs/appearance.md) · [部署与备份](backend/DEPLOY.md) · [完整文档](docs/README.md)
 
 ![SelfBlog 首页：文章列表、侧栏、首页封面和可选的液态玻璃导航](docs/images/selfblog-home.webp)
 
@@ -36,7 +36,13 @@ AI 是**可选工具**，不是启动条件。不配置模型，也能照常写�
 
 ## 快速开始
 
-**已有 `selfblog.jar`？** 把它放进一个固定、可写的目录，运行 `java -jar selfblog.jar`，然后直接[设置管理员密码](#首次登录)。换目录启动可能会创建另一套空数据库。
+**直接运行发行版**。安装 Java 21，从 [GitHub Releases](https://github.com/Xinghe-0203/SelfBlog/releases/latest) 下载 `selfblog.jar` 和对应的 `selfblog.jar.sha256` 校验文件。将 JAR 放在固定、可写的目录中，从该目录执行以下命令。
+
+```sh
+java -jar selfblog.jar
+```
+
+启动后[设置管理员密码](#首次登录)。换目录启动可能会创建另一套空数据库。
 
 **从源码运行？** 先用 Git 获取仓库，再从下面三种方式中选一种。首次构建需要联网。
 

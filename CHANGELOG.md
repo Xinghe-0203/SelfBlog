@@ -4,7 +4,9 @@
 
 ---
 
-## 未发布 — 保留原版布局的外观定制与稳定性更新 (2026-12-13)
+## [v2.1.0](https://github.com/Xinghe-0203/SelfBlog/releases/tag/v2.1.0) — 免配置启动、写作管理与外观定制 (2026-12-14)
+
+发行版提供内置前端的 `selfblog.jar` 和 SHA-256 校验文件。运行需要 Java 21。首次安装见[快速开始](README.md#快速开始)，升级前请阅读[部署与备份](backend/DEPLOY.md)。
 
 ### 使用与部署
 
@@ -50,6 +52,7 @@
 
 | 文件 | 改动类型 |
 |---|---|
+| `backend/pom.xml`、`frontend/package.json`、`frontend/package-lock.json` | 统一发行版本号 |
 | `backend/.env.example`、`frontend/.env.example`、`frontend/env.d.ts`、`application.yml`、`.github/workflows/ci.yml` | 精简配置和启动检查 |
 | `LocalSecrets`、`SelfBlogApplication`、`UserLoginRequest`、`SecurityConfig` | 本地密钥持久化与首次设置状态 |
 | `Login.vue`、`api/user.ts`、`types/user.ts` | 首次设置密码、校验确认、登录 |
@@ -60,11 +63,11 @@
 | `backend/src/test/java/`、`frontend/src/**/__tests__/`、`frontend/scripts/__tests__/env-docs.test.mjs` | 回归测试 |
 | `README.md`、`backend/{README,DEPLOY}.md`、`frontend/{README,CLAUDE}.md`、`docs/`、`release/README.md`、`.gitignore`、`frontend/public/default-avatar.png` | 合并文档与清理冗余文件 |
 
-## 未发布 — 版本化数据库迁移器 + 置顶/定时发布/回收站/修订历史 + 留言回复与反垃圾（2026-12-12）
+### 文章管理、留言与数据库迁移
 
 ### 说明
 
-这一批补的是「单作者博客日常运营真正会用到的能力」：置顶、定时发布、误删恢复、历史版本、作者回复评论。**版本号仍记为 2.0.30（未发布）**，但数据库结构有真实变化——这是本仓库第一次引入「给已有表补列」的手段：
+本次更新加入文章置顶、定时发布、误删恢复、修订历史与作者回复。数据库结构随之更新，启动时会检查并执行待处理的迁移。
 
 - **启动时自动补列**：新增 `SchemaMigrator`（`schema_migration` 版本表 + 幂等步骤）。SQLite / MySQL / H2 三种方言都走同一套代码路径，方言由 JDBC 驱动自报的产品名判定；列/索引已存在则跳过，**表不存在则整体跳过**（MySQL 老库只有核心表时也能正常启动）。迁移失败会中止启动并在异常消息里给出**可以手动执行的 SQL**。
 - **MySQL 老库的新表**（`post_trash_meta`、`post_revision`）仍按既有流程处理：执行 `backend/migration-selfblog.sql`（`CREATE TABLE IF NOT EXISTS`，可重复执行）。SQLite 的建表脚本每次启动执行，新表自动创建。
